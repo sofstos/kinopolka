@@ -1,0 +1,14 @@
+import os,tempfile
+os.environ['HOME']=tempfile.mkdtemp()
+g={};exec(open('pkg/usr/bin/kinopolka').read().replace('\nmain()\n','\n'),g)
+row='<tr class="gai"><td><a href="magnet:?xt=urn:btih:%s">m</a><a href="/torrent/%d/a">A / B (2026) %s</a></td><td>1.37&nbsp;GB</td><td><img src="/arrowup.gif" />&nbsp;%d<img src="/arrowdown.gif" />&nbsp;2</td></tr>'
+x=g['group'](g['parse'](row%('a'*40,1,'BDRip',5)+row%('b'*40,2,'WEB',9)))
+assert len(x)==1 and x[0]['v'][0]['s']==9 and x[0]['v'][0]['size']=='1.37 GB'
+g['C']['mirrors']='bad.invalid, ok.example'
+def fake(u,*a,**k):
+    if 'bad' in u:raise OSError('down')
+    return 'magnet:'
+g['get']=fake
+assert g['site']('/x','magnet:')[0]=='https://ok.example'
+os.environ.pop('DISPLAY',None);os.environ.pop('WAYLAND_DISPLAY',None);g['gui_env']()
+print('OK')

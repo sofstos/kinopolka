@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+import json,re,os,html,time,shutil,platform,subprocess,glob,threading,urllib.request as U
+from urllib.parse import quote,urljoin
+from http.server import ThreadingHTTPServer as S,BaseHTTPRequestHandler as H
+D=os.path.expanduser('~/.local/share/kinopolka');os.makedirs(D,exist_ok=True)
+CFG=D+'/config.json';TS='http://127.0.0.1:8090';PORT=8095
+C={'mirrors':'','cache':256,'disk':False,'path':D+'/cache'}
+if os.path.exists(CFG):C.update(json.load(open(CFG)))
+def get(u,data=None,t=20):
+    r=U.Request(u,data and json.dumps(data).encode(),{'User-Agent':'Mozilla/5.0'})
+    return U.urlopen(r,timeout=t).read().decode('utf-8','replace')
+def urls():
+    return [(m if '://' in m else 'https://'+m).rstrip('/') for m in C['mirrors'].replace(',',' ').split()]
+def site(path,need=''):
+    err='Добавьте адрес трекера в настройках';spare=None
+    for m in urls():
+        if not m.startswith(('http://','https://')):continue
+        try:p=get(m+path)
+        except Exception as e:err=f'{m}: {e}';print(err,flush=True);continue
+        if need in p:return m,p
+        spare=spare or (m,p)
+    if spare:return spare
+    raise Exception(err)
+def clean(s):return ' '.join(html.unescape(re.sub(r'<[^>]+>',' ',s)).split())
+def parse(page):
+    out=[]
+    for row in re.split(r'<tr[\s>]',page):
+        mg=re.search(r'href="(magnet:[^"]+)"',row);a=re.search(r'href="[^"]*/torrent/(\d+)[^"]*"[^>]*>(.*?)</a>',row,re.S)
+        if not(mg and a):continue
+        sz=re.findall(r'>\s*([\d.]+(?:&nbsp;|\s)[KMGT]B)\s*<',row)
+        def peers(n):
+            x=re.search(n+r'\.gif"[^>]*>(?:&nbsp;|\s)*(\d+)',row);return int(x[1]) if x else 0
+        out.append(dict(id=a[1],title=clean(a[2]),magnet=html.unescape(mg[1]),size=clean(sz[-1]) if sz else '',s=peers('arrowup'),l=peers('arrowdown')))
+    return out
+def group(items):
+    g={}
+    for i in items:
+        m=re.match(r'(.*?)\((\d{4})[^)]*\)',i['title'])
+        name=re.sub(r'\[.*?\]','',m[1]).strip() if m else i['title'];year=m[2] if m else ''
+        e=g.setdefault((name.split('/')[0].strip().lower(),year),dict(name=name,year=year,v=[]))
+        e['v'].append(i)
+    for e in g.values():e['v'].sort(key=lambda x:-x['s'])
+    return list(g.values())
+def card(i):
+    base,p=site('/torrent/'+str(int(i)))
+    m=re.search(r'<table id="details">(.*)',p,re.S);b=m[1] if m else ''
+    b=re.split(r'<td class="header">\s*(?:Оценка|Категория|Раздают)',b)[0]
+    imgs=[urljoin(base,html.unescape(x)) for x in re.findall(r'<img[^>]+src="([^"]+)"',b)]
+    lines=[clean(x) for x in re.split(r'<br\s*/?>|</tr>',b)]
+    return dict(text='\n'.join(x for x in lines if x),imgs=[x for x in imgs if x.startswith('http')][:20])
+def alive():
+    try:get(TS+'/echo',t=2);return True
+    except Exception:return False
+proc=None
+def engine():
+    global proc
+    if alive():return
+    b=shutil.which('TorrServer') or D+'/torrserver'
+    if not os.path.exists(b):
+        arch={'aarch64':'arm64','x86_64':'amd64'}[platform.machine()]
+        U.urlretrieve('https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-'+arch,b+'.part')
+        os.rename(b+'.part',b);os.chmod(b,0o755)
+    proc=subprocess.Popen([b,'--port','8090','--ip','127.0.0.1','--path',D],stdout=open(D+'/torrserver.log','w'),stderr=subprocess.STDOUT)
+    for _ in range(40):
+        if alive():return apply()
+        time.sleep(.5)
+    raise Exception('TorrServer не запустился, см. '+D+'/torrserver.log')
+def apply():
+    s=json.loads(get(TS+'/settings',{'action':'get'}))
+    os.makedirs(C['path'],exist_ok=True)
+    s.update(CacheSize=int(C['cache'])<<20,UseDisk=bool(C['disk']),TorrentsSavePath=C['path'],RemoveCacheOnDrop=True)
+    get(TS+'/settings',{'action':'set','sets':s})
+def files(magnet):
+    if not magnet.startswith('magnet:'):raise Exception('Неверная ссылка')
+    engine();h=json.loads(get(TS+'/torrents',{'action':'add','link':magnet}))['hash']
+    for _ in range(60):
+        t=json.loads(get(TS+'/torrents',{'action':'get','hash':h}))
+        f=[x for x in t.get('file_stats') or [] if re.search(r'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',x['path'],re.I)]
+        if f:return dict(hash=h,files=f)
+        time.sleep(1)
+    raise Exception('Нет видеофайлов или нет раздающих (ждал 60 с)')
+def play(h,i):
+    if not re.fullmatch('[0-9a-fA-F]{40}',h):raise Exception('Неверный hash')
+    conf=D+'/input.conf';open(conf,'w').write('ESC quit-watch-later\nBS quit-watch-later\nENTER cycle pause\n')
+    subprocess.Popen(['mpv','--fs','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',f'{TS}/stream/video?link={h}&index={int(i)}&play'])
+PAGE='''<!doctype html><meta charset=utf-8><title>Кинополка 0.3</title><style>
+body{margin:0;padding:2vw;background:#172430;color:#eef2f4;font:20px "Noto Sans",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit;background:#243646;border:3px solid transparent;border-radius:6px;padding:.4em .8em}
+:focus{outline:0;border-color:#ffc857}#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:16px}
+#list button,.row{text-align:left;display:block}.row{width:100%;margin:6px 0}small{display:block;color:#9fc4b7}img{max-width:32%;margin:4px;vertical-align:top;border:3px solid transparent}p{white-space:pre-line;max-width:75ch}textarea{width:100%}[hidden]{display:none!important}</style>
+<div id=bar><select class=f id=cat><option value=1>Зарубежные фильмы<option value=5>Наши фильмы<option value=4>Зарубежные сериалы<option value=16>Наши сериалы<option value=7>Мультфильмы<option value=10>Аниме<option value=12>Научпоп<option value=0>Всё</select>
+<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button> <button class=f id=prev>Назад</button> <button class=f id=next>Дальше</button> <button class=f id=set>Настройки</button> <button class=f id=full>Во весь экран</button></div><div id=msg></div><div id=list></div><div id=view></div>
+<script>
+let page=0,last;const $=i=>document.getElementById(i);
+async function api(p,d){$('msg').textContent='Загрузка…';try{const r=await fetch('/api/'+p,{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(d||{})}),j=await r.json();if(j.error)throw j.error;$('msg').textContent='';return j}catch(e){$('msg').textContent='Ошибка: '+e;throw e}}
+function el(t,txt,par,fn){const e=document.createElement(t);e.textContent=txt;par.append(e);if(fn){e.className='f row';e.onclick=fn}return e}
+const peers=v=>`раздают ${v.s}, качают ${v.l}`;
+function show(on){const v=$('view');v.textContent='';$('list').hidden=$('bar').hidden=on;if(!on)(last||$('q')).focus();return v}
+async function load(){last=null;show(false);const g=await api('list',{q:$('q').value,cat:$('cat').value,page});$('list').textContent='';
+for(const m of g){const b=el('button',m.name+' '+m.year,$('list'),()=>{last=b;open_(m)});el('small',`${peers(m.v[0])}; вариантов: ${m.v.length}`,b)}
+if(!g.length)$('msg').textContent='Ничего не найдено';$('list').querySelector('button')?.focus()}
+async function open_(m){const v=show(true);el('button','К каталогу',v,()=>show(false)).focus();el('h2',m.name+' '+m.year,v);
+for(const t of m.v){const row=el('button',t.title,v,async()=>{const r=await api('files',t),b=document.createElement('div');row.after(b);for(const f of r.files)el('button','▶ '+f.path,b,()=>api('play',{hash:r.hash,id:f.id}));b.querySelector('button').focus()});el('small',`${t.size}; ${peers(t)}`,row)}
+const c=await api('card',{id:m.v[0].id});el('p',c.text,v);for(const s of c.imgs){const i=el('img','',v);i.src=s;i.className='f';i.tabIndex=0}}
+async function settings(){const c=await api('config'),v=show(true);el('button','К каталогу',v,()=>show(false)).focus();
+const inp=(label,tag,val)=>{el('p',label,v);const e=el(tag,'',v);e.className='f';e.value=val;return e};
+const m=inp('Адреса трекера, по одному в строке. Пробуются по порядку, берётся первый рабочий','textarea',c.mirrors),n=inp('Кэш, МБ (рекомендуется 256)','input',c.cache),d=inp('Где кэш: 0 — в RAM (рекомендуется), 1 — на диске','input',+c.disk),p=inp('Папка дискового кэша','input',c.path);
+el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value});$('msg').textContent='Сохранено'})}
+$('go').onclick=$('cat').onchange=()=>{page=0;load()};$('q').onkeydown=e=>{if(e.key=='Enter'){page=0;load()}};
+$('next').onclick=()=>{page++;load()};$('prev').onclick=()=>{page=Math.max(0,page-1);load()};$('set').onclick=settings;$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+addEventListener('keydown',e=>{const a=document.activeElement,txt=/INPUT|TEXTAREA/.test(a.tagName);
+if(['Escape','BrowserBack','GoBack'].includes(e.key)||(e.key=='Backspace'&&!txt)){e.preventDefault();show(false);return}
+const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!dir||(txt&&dir[0]))return;
+const r=a.getBoundingClientRect();let best,score=1e9;for(const x of document.querySelectorAll('.f,#list button')){if(x==a||!x.offsetParent)continue;const q=x.getBoundingClientRect(),dx=q.x+q.width/2-r.x-r.width/2,dy=q.y+q.height/2-r.y-r.height/2,fwd=dx*dir[0]+dy*dir[1];if(fwd<5)continue;const s=fwd+3*Math.abs(dx*dir[1]+dy*dir[0]);if(s<score){score=s;best=x}}
+e.preventDefault();if(best){best.focus();best.scrollIntoView({block:'nearest'})}else scrollBy(0,dir[1]*200)});
+$('q').focus();api('config').then(c=>c.mirrors?load():settings());
+</script>'''
+class W(H):
+    def log_message(self,*a):pass
+    def send(self,b,t='application/json'):
+        self.send_response(200);self.send_header('Content-Type',t+';charset=utf-8');self.end_headers();self.wfile.write(b.encode())
+    def ok(self):return self.headers.get('Host')==f'127.0.0.1:{PORT}'
+    def do_GET(self):
+        if self.ok():self.send(PAGE,'text/html')
+    def do_POST(self):
+        if not(self.ok() and self.headers.get('X-App')):return self.send_error(403)
+        try:
+            d=json.loads(self.rfile.read(int(self.headers['Content-Length'])));a=self.path[5:];r={}
+            if a=='config':r=C
+            elif a=='save':
+                C.update({k:d[k] for k in C if k in d});json.dump(C,open(CFG,'w'))
+                if alive():apply()
+            elif a=='list':
+                q=d['q'].strip();c=int(d['cat']);p=int(d['page'])
+                r=group(parse(site(f'/search/{p}/{c}/000/0/{quote(q)}' if q else f'/browse/{p}/{c}/0/0','magnet:')[1]))
+            elif a=='card':r=card(d['id'])
+            elif a=='files':r=files(d['magnet'])
+            elif a=='play':play(d['hash'],d['id'])
+        except Exception as e:r={'error':str(e)}
+        self.send(json.dumps(r))
+def gui_env():
+    if os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY'):return
+    rt=f'/run/user/{os.getuid()}'
+    w=sorted(x for x in glob.glob(rt+'/wayland-*') if not x.endswith('.lock'))
+    if w:os.environ.update(XDG_RUNTIME_DIR=rt,WAYLAND_DISPLAY=os.path.basename(w[0]),XDG_SESSION_TYPE='wayland')
+    elif os.path.exists('/tmp/.X11-unix/X0'):os.environ['DISPLAY']=':0'
+def main():
+    url=f'http://127.0.0.1:{PORT}/'
+    try:srv=S(('127.0.0.1',PORT),W)
+    except OSError:return print('Кинополка уже запущена (порт занят)')
+    if os.environ.get('KINOPOLKA_NOGUI'):return srv.serve_forever()
+    gui_env()
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+    br=shutil.which('chromium') or shutil.which('chromium-browser')
+    try:subprocess.run([br,'--app='+url,'--user-data-dir='+D+'/browser','--window-size=1280,720',*(['--ozone-platform=wayland'] if os.environ.get('WAYLAND_DISPLAY') else []),'--no-first-run'])
+    finally:
+        if proc:proc.terminate()
+main()

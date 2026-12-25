@@ -1,0 +1,6 @@
+Package: kinopolka
+Version: 0.2
+Architecture: all
+Depends: python3, mpv, chromium
+Maintainer: Sof Stos <sof@localhost>
+Description: Torrent media catalog and player

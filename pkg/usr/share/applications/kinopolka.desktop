@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Кинополка
+Comment=Фильмы и сериалы
+Exec=kinopolka
+Icon=kinopolka
+Terminal=false
+Categories=AudioVideo;Video;Player;

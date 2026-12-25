@@ -1,0 +1,20 @@
+name: build
+on:
+  push: {branches: [main]}
+  workflow_dispatch:
+permissions: {contents: write}
+jobs:
+  deb:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test.py
+      - run: sh build.sh
+      - name: Установка на чистом Debian Trixie arm64
+        run: docker run --rm -v "$PWD/dist:/d" debian:trixie sh -c 'apt-get update -qq && apt-get install -y -qq /d/*.deb >/dev/null && mpv --version | head -n1 && chromium --version && test -x /usr/bin/kinopolka'
+      - name: Релиз
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          V=$(cat VERSION)
+          if gh release view "v$V" >/dev/null 2>&1; then echo "v$V уже выпущен"; else
+          gh release create "v$V" dist/*.deb --target "$GITHUB_SHA" --title "Кинополка $V" --notes "Версия $V"; fi

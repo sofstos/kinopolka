@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+getent passwd | while IFS=: read -r user _ uid _ _ home _; do
+  [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -d "$home" ] || continue
+  dir=$(runuser -u "$user" -- env HOME="$home" xdg-user-dir DESKTOP 2>/dev/null || true)
+  if [ -z "$dir" ] || [ "$dir" = "$home" ]; then dir="$home/Desktop"; fi
+  [ -d "$dir" ] || continue
+  runuser -u "$user" -- ln -sfn /usr/share/applications/kinopolka.desktop "$dir/kinopolka.desktop" || true
+done
+command -v update-desktop-database >/dev/null && update-desktop-database -q || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf /usr/share/icons/hicolor || true

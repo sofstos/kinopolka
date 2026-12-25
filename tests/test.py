@@ -12,3 +12,12 @@ g['get']=fake
 assert g['site']('/x','magnet:')[0]=='https://ok.example'
 os.environ.pop('DISPLAY',None);os.environ.pop('WAYLAND_DISPLAY',None);g['gui_env']()
 print('OK')
+import threading,time,shutil
+n=[];up=[]
+def dl(u,path,hook):n.append(1);time.sleep(.3);open(path,'w').close()
+class P:
+    def __init__(s,*a,**k):up.append(1)
+g['U'].urlretrieve=dl;g['subprocess'].Popen=P;g['alive']=lambda:bool(up);g['apply']=lambda:None;g['shutil'].which=lambda x:None
+ts=[threading.Thread(target=g['engine']) for _ in range(2)];[t.start() for t in ts];[t.join() for t in ts]
+assert len(n)==1 and len(up)==1,(n,up)
+print('lock OK')

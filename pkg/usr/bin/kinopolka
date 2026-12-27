@@ -91,11 +91,13 @@ def upload(url):
         return json.load(U.urlopen(q,timeout=30))['hash']
     except Exception as e:log(f'torrent-файл не получен: {url}: {e!r}')
 def files(magnet,torrent=''):
+    job=JOB
     if not magnet.startswith('magnet:'):raise Exception('Неверная ссылка')
     engine();say('Получаю torrent-файл…');start=time.time();h=upload(torrent);how='torrent-файл' if h else 'magnet'
     h=h or json.loads(get(TS+'/torrents',{'action':'add','link':magnet,'save_to_db':True}))['hash']
     say('Подключаюсь к раздаче…')
     for n in range(180):
+        check(job,h)
         t=json.loads(get(TS+'/torrents',{'action':'get','hash':h}))
         f=[x for x in t.get('file_stats') or [] if re.search(r'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',x['path'],re.I)]
         if f:
@@ -142,6 +144,9 @@ def library():
     return sorted(out,key=lambda e:-e['time'])
 def edit(d):
     l=lib();op=d['op'];k=d.get('key')
+    if op=='file':
+        k=f"{d['hash']}:{int(d['id'])}"
+        e=l.setdefault(k,dict(hash=d['hash'],id=int(d['id']),name=d['name'],magnet=d['magnet'],torrent=d['torrent'],time=time.time(),hidden=True));e['bm']=True
     if op=='movie':m=d['m'];l['m:'+m['name']+m['year']]=dict(m=m,time=time.time(),bm=True)
     elif k in l:
         e=l[k]
@@ -167,15 +172,37 @@ local function show(sec)
 end
 local function save()
  local p,d=mp.get_property_number("time-pos"),mp.get_property_number("duration")
- local path=os.getenv("KP_POS")
+ local u=mp.get_property("path") or ""
+ local h,i,dir=u:match("link=(%x+)"),u:match("index=(%d+)"),os.getenv("KP_DIR")
+ local path=h and i and dir and (dir.."/"..h.."_"..i)
  if p and d and path then local f=io.open(path,"w");if f then f:write(string.format("%.0f %.0f",p,d));f:close() end end
 end
 mp.add_periodic_timer(3,save);mp.add_hook("on_unload",50,save)
+local function no() mp.remove_key_binding("kp_yes");mp.remove_key_binding("kp_no");mp.osd_message("",0) end
+local asked
+mp.add_key_binding(nil,"kp_quit",function()
+ mp.add_forced_key_binding("ENTER","kp_yes",function() save();mp.command("quit") end)
+ mp.add_forced_key_binding("BS","kp_no",no)
+ mp.osd_message("Закрыть видео?  OK (Enter): да,  Назад: нет",8)
+ if asked then asked:kill() end;asked=mp.add_timeout(8,no) end)
 mp.register_event("file-loaded",function() show(6) end)
 mp.observe_property("pause","bool",function(_,v) if v then show() else hide() end end)
 """
-KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS quit\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
-def buffer(h,i):
+KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
+JOB=0;CUR=None;PLAYING=None;LL=threading.Lock()
+def drop(h):
+    if PLAYER and PLAYER.poll() is None and PLAYING==h:return
+    try:get(TS+'/torrents',{'action':'drop','hash':h});log('отменено: '+h)
+    except Exception as e:log(f'drop: {e!r}')
+def cancel():
+    global JOB,CUR
+    JOB+=1
+    if CUR:drop(CUR);CUR=None
+def check(job,h):
+    global CUR
+    if job!=JOB:drop(h);raise Exception('Отменено')
+    CUR=h
+def buffer(h,i,job):
     err=[]
     def load():
         try:get(f'{TS}/stream/video?link={h}&index={i}&preload',t=900)
@@ -183,7 +210,7 @@ def buffer(h,i):
     th=threading.Thread(target=load,daemon=True);th.start()
     start=last=time.time()
     while True:
-        time.sleep(1)
+        time.sleep(1);check(job,h)
         t=json.loads(get(TS+'/torrents',{'action':'get','hash':h}))
         got=t.get('preloaded_bytes') or t.get('loaded_size') or 0;size=t.get('preload_size') or 0
         info=f"Буфер {got/2**20:.1f} из {size/2**20:.0f} МБ, скорость {(t.get('download_speed') or 0)/2**20:.2f} МБ/с, пиров {t.get('active_peers',0)} из {t.get('total_peers',0)}, прошло {time.time()-start:.0f} с"
@@ -195,50 +222,76 @@ def buffer(h,i):
         if not th.is_alive() and not got:
             if err:raise Exception('TorrServer: '+err[0])
     log('буфер готов: '+info)
+def watch(m,h,items,d,t0):
+    def scan():
+        with LL:
+            l=lib()
+            for fid,name in items:
+                k=f'{h}:{fid}';f=posfile(k)
+                if os.path.exists(f) and os.path.getmtime(f)>=t0:
+                    e=l.setdefault(k,{});e.update(hash=h,id=fid,name=name,magnet=d.get('magnet',''),torrent=d.get('torrent',''),time=os.path.getmtime(f),hidden=False)
+            keep(l)
+    while m.poll() is None:time.sleep(3);scan()
+    scan()
 def play(d):
-    global PLAYER
-    h,i=d['hash'],int(d['id'])
+    global PLAYER,PLAYING,CUR
+    job=JOB;h,i=d['hash'],int(d['id'])
     if not re.fullmatch('[0-9a-fA-F]{40}',h):raise Exception('Неверный hash')
     conf=D+'/input.conf';open(conf,'w').write(KEYS)
     if PLAYER and PLAYER.poll() is None:PLAYER.terminate();PLAYER.wait(5)
-    key=f'{h}:{i}';pos,dur=position(key)
-    start=int(pos) if not d.get('restart') and 10<pos<dur*.95 else 0
+    buffer(h,i,job)
+    st=json.loads(get(TS+'/torrents',{'action':'get','hash':h})).get('file_stats') or []
+    vids=sorted((f for f in st if re.search(r'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',f['path'],re.I)),key=lambda f:f['path'])
+    n=next((n for n,f in enumerate(vids) if f['id']==i),None)
     name=str(d.get('name') or 'Видео')
-    buffer(h,i)
-    say('Запускаю плеер…')
+    items=[(i,name)]+([(f['id'],f['path'].split('/')[-1]) for f in vids[n+1:]] if n is not None else [])
+    args=[]
+    for k,(fid,title) in enumerate(items):
+        pos,dur=position(f'{h}:{fid}')
+        start=int(pos) if 10<pos<dur*.95 and not(k==0 and d.get('restart')) else 0
+        args+=['--{',f'--start={start}','--force-media-title='+title,f'{TS}/stream/video?link={h}&index={fid}&play','--}']
     out=open(D+'/mpv.log','w');lua=D+'/stats.lua';open(lua,'w').write(STATS+OVERLAY)
-    log('параметры mpv: '+C['mpv'])
-    env=dict(os.environ,KP_POS=posfile(key),KP_OVERLAY='1' if C['overlay'] else '0')
-    PLAYER=m=subprocess.Popen(['mpv','--no-resume-playback',f'--start={start}','--force-media-title='+name,'--autofit=70%','--fs','--force-window=immediate','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60',*shlex.split(C['mpv']),'--network-timeout=600','--msg-level=all=info,ffmpeg=v','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',f'{TS}/stream/video?link={h}&index={int(i)}&play'],stdout=out,stderr=subprocess.STDOUT,env=env)
+    log(f"параметры mpv: {C['mpv']}, файлов в очереди: {len(items)}")
+    say('Запускаю плеер…');t0=time.time()-1
+    env=dict(os.environ,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
+    PLAYER=m=subprocess.Popen(['mpv','--fs','--force-window=immediate','--no-resume-playback','--autofit=70%','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),*args],stdout=out,stderr=subprocess.STDOUT,env=env)
+    PLAYING=h;CUR=None
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
     except subprocess.TimeoutExpired:pass
-    l=lib();e=l.get(key,{});e.update(hash=h,id=i,name=name,magnet=d.get('magnet',''),torrent=d.get('torrent',''),time=time.time(),hidden=False);l[key]=e;keep(l)
+    with LL:
+        l=lib();e=l.setdefault(f'{h}:{i}',{});e.update(hash=h,id=i,name=name,magnet=d.get('magnet',''),torrent=d.get('torrent',''),time=time.time(),hidden=False);keep(l)
+    threading.Thread(target=watch,args=(m,h,items,d,t0),daemon=True).start()
 PAGE='''<!doctype html><meta charset=utf-8><link rel=icon href=/icon.png><title>Кинополка 0.3</title><style>
 body{margin:0;padding:2vw;background:#172430;color:#eef2f4;font:20px "Noto Sans",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit;background:#243646;border:3px solid transparent;border-radius:6px;padding:.4em .8em}
-:focus{outline:0;border-color:#ffc857}#msg{position:sticky;top:0;background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:1fr;gap:12px;margin-top:16px}
+:focus{outline:0;border-color:#ffc857}#top{position:sticky;top:0}.line{display:flex;gap:6px;align-items:center}.line .row{flex:1}#msg{background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:1fr;gap:12px;margin-top:16px}
 #list button,.row{text-align:left;display:block}.row{width:100%;margin:6px 0}small{display:block;color:#9fc4b7}img{max-width:32%;margin:4px;vertical-align:top;border:3px solid transparent}p{white-space:pre-line;max-width:75ch}textarea{width:100%}[hidden]{display:none!important}</style>
 <div style=text-align:right><button class=f id=ver title="Открыть на GitHub">Кинополка 0.3</button></div><div id=bar><select class=f id=cat><option value=1>Зарубежные фильмы<option value=5>Наши фильмы<option value=4>Зарубежные сериалы<option value=16>Наши сериалы<option value=7>Мультфильмы<option value=10>Аниме<option value=12>Научпоп<option value=0>Всё</select>
-<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button> <button class=f id=marks>Закладки</button> <button class=f id=hist>История</button> <button class=f id=set>Настройки</button> <button class=f id=full>Во весь экран</button></div><div id=msg></div><div id=list></div><div id=view></div>
+<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button> <button class=f id=marks>Закладки</button> <button class=f id=hist>История</button> <button class=f id=set>Настройки</button> <button class=f id=full>Во весь экран</button></div><div id=top><div id=msg></div><button class=f id=stop hidden>Отменить загрузку</button></div><div id=list></div><div id=view></div>
 <script>
 let page=0,last;const $=i=>document.getElementById(i);
 const post=(p,d)=>fetch('/api/'+p,{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(d||{})}).then(r=>r.json());
-async function api(p,d){const m=$('msg');let done=false;m.textContent='Загрузка…';
-const t=setInterval(async()=>{const x=await post('status');if(!done&&x.s)m.textContent=x.s},700);
-try{const j=await post(p,d);if(j.error)throw j.error;m.textContent='';return j}catch(e){m.textContent='Ошибка: '+e;throw e}finally{done=true;clearInterval(t)}}
-let busy=false;async function once(f){if(busy)return;busy=true;try{await f()}finally{busy=false}}
+let seq=0,marks=[],clicked=0;
+async function api(p,d){const m=$('msg'),job=p=='files'||p=='play',my=seq,stale=()=>job&&my!=seq;let done=false;m.textContent='Загрузка…';if(job)$('stop').hidden=false;
+const t=setInterval(async()=>{const x=await post('status');if(!done&&!stale()&&x.s)m.textContent=x.s},700);
+try{const j=await post(p,d);if(stale())throw 'stale';if(j.error)throw j.error;m.textContent='';return j}catch(e){if(!stale())m.textContent='Ошибка: '+e;throw e}finally{done=true;clearInterval(t);if(job&&!stale())$('stop').hidden=true}}
+async function stop(){seq++;$('stop').hidden=true;await post('cancel')}
+async function once(f){if(Date.now()-clicked<800)return;clicked=Date.now();await stop();await f()}
+const hs=x=>((x.magnet||'').match(/btih:([0-9a-f]{40})/i)||[])[1]?.toLowerCase();
+async function loadMarks(){marks=await post('library')}
+function badge(h,id){const s=new Set;for(const e of marks){if(e.m){if(id==null&&e.m.v.length==1&&hs(e.m.v[0])==h)s.add('★ в закладках');continue}if(e.hash!=h||(id!=null&&e.id!=id))continue;if(e.bm)s.add('★ в закладках');if(!e.hidden&&e.dur)s.add(e.pos>e.dur*.9?'✓ просмотрено':'● начато')}return [...s].map(x=>' '+x).join('')}
 function el(t,txt,par,fn){const e=document.createElement(t);e.textContent=txt;par.append(e);if(fn){e.className='f row';e.onclick=fn}return e}
 const peers=v=>`раздают ${v.s}, качают ${v.l}`;
-function show(on){const v=$('view');v.textContent='';$('list').hidden=$('bar').hidden=on;if(!on)(last||$('q')).focus();return v}
+function show(on){const v=$('view');v.textContent='';$('list').hidden=$('bar').hidden=on;if(!on){(last||$('q')).focus();loadMarks().then(()=>seen?.forEach(info))}return v}
 let seen,end=true,loading=false,gen=0,chain=Promise.resolve();const cnt=new Map;
 const io=new IntersectionObserver(es=>es.forEach(x=>{if(x.isIntersecting){io.unobserve(x.target);chain=chain.then(()=>count(x.target))}}));
 async function count(e){if(!e.isConnected||!e.dataset.t)return;const u=e.dataset.t;try{if(!cnt.has(u))cnt.set(u,(await post('count',{torrent:u})).n);if(cnt.get(u))e.textContent=`, видеофайлов: ${cnt.get(u)}`}catch(x){}}
 function counter(par,t){const e=document.createElement('span');e.dataset.t=t;par.append(e);io.observe(e)}
 function info(m){const v=m.v,gb=v.map(x=>parseFloat(x.size)*(x.size.includes('TB')?1024:x.size.includes('MB')?1/1024:1)).filter(x=>x>0);
-m.small.textContent=`${gb.length?Math.min(...gb).toFixed(1)+' – '+Math.max(...gb).toFixed(1)+' ГБ; ':''}${peers(v[0])}; вариантов: ${v.length}`;counter(m.small,v[0].torrent)}
+m.small.textContent=`${gb.length?Math.min(...gb).toFixed(1)+' – '+Math.max(...gb).toFixed(1)+' ГБ; ':''}${peers(v[0])}; вариантов: ${v.length}${v.map(x=>badge(hs(x))).find(Boolean)||''}`;counter(m.small,v[0].torrent)}
 async function load(more){if(more&&(loading||end))return;if(!more){gen++;page=0;seen=new Map;end=false;last=null;show(false);$('list').textContent=''}else page++;
-const my=gen;loading=true;let fresh=0;try{const g=await api('list',{q:$('q').value,cat:$('cat').value,page});if(my!=gen)return;
+const my=gen;loading=true;let fresh=0;try{const g=await api('list',{q:$('q').value,cat:$('cat').value,page});await loadMarks();if(my!=gen)return;
 for(const n of g){const k=n.name.split('/')[0].trim().toLowerCase()+n.year;let m=seen.get(k);
 if(m){const add=n.v.filter(x=>!m.v.some(y=>y.id==x.id));if(!add.length)continue;m.v.push(...add);m.v.sort((a,b)=>b.s-a.s)}
 else{m=n;seen.set(k,m);const b=el('button',m.name+' '+m.year,$('list'),()=>{last=b;open_(m)});m.small=el('small','',b);if(seen.size==1&&!more)b.focus()}
@@ -246,8 +299,12 @@ fresh++;info(m)}
 if(!fresh){end=true;if(!seen.size)$('msg').textContent='Ничего не найдено'}}catch(x){end=true}finally{if(my==gen){loading=false;setTimeout(near,100)}}}
 function near(){if(!$('list').hidden&&innerHeight+scrollY>document.body.scrollHeight-600)load(true)}
 addEventListener('scroll',near);
-async function open_(m){const v=show(true);el('button','К каталогу',v,()=>show(false)).focus();el('h2',m.name+' '+m.year,v);el('button','☆ Добавить в закладки',v,async()=>{await api('lib',{op:'movie',m});$('msg').textContent='Добавлено в закладки'});
-for(const t of m.v){const row=el('button',t.title,v,()=>once(async()=>{const r=await api('files',t),b=document.createElement('div');if(row.nextSibling?.tagName=='DIV')row.nextSibling.remove();row.after(b);for(const f of r.files)el('button','▶ '+f.path,b,()=>once(()=>api('play',{hash:r.hash,id:f.id,name:f.path.split('/').pop(),magnet:t.magnet,torrent:t.torrent})));b.querySelector('button').focus();b.scrollIntoView({block:'center'})}));counter(el('small',`${t.size}; ${peers(t)}`,row),t.torrent)}
+async function open_(m){const v=show(true);el('button','К каталогу',v,()=>show(false)).focus();el('h2',m.name+' '+m.year,v);await loadMarks();
+const line=(par,text,fn,mark)=>{const d=el('div','',par);d.className='line';const b=el('button',text,d,fn);el('button','☆ В закладки',d,async()=>{await api('lib',mark);await loadMarks();$('msg').textContent='Добавлено в закладки'}).className='f';return b};
+for(const t of m.v){const row=line(v,t.title,()=>once(async()=>{const r=await api('files',t),b=document.createElement('div'),box=row.parentNode;if(box.nextSibling?.className=='files')box.nextSibling.remove();b.className='files';box.after(b);
+for(const f of r.files){const x={hash:r.hash,id:f.id,name:f.path.split('/').pop(),magnet:t.magnet,torrent:t.torrent};line(b,'▶ '+f.path+badge(r.hash,f.id),()=>once(()=>api('play',x)),{op:'file',...x})}
+b.querySelector('button').focus();b.scrollIntoView({block:'center'})}),{op:'movie',m:{name:t.title,year:'',v:[t]}});
+counter(el('small',`${t.size}; ${peers(t)}${badge(hs(t))}`,row),t.torrent)}
 const c=await api('card',{id:m.v[0].id});el('p',c.text,v);for(const s of c.imgs){const i=el('img','',v);i.src=s;i.className='f';i.tabIndex=0}}
 const tm=s=>new Date((s||0)*1000).toISOString().slice(11,19);
 async function shelf(bm){const d=await api('library'),v=show(true);el('button','К каталогу',v,()=>show(false)).focus();el('h2',bm?'Закладки':'История',v);
@@ -262,7 +319,7 @@ const inp=(label,tag,val)=>{el('p',label,v);const e=el(tag,'',v);e.className='f'
 const m=inp('Адреса трекера, по одному в строке. Пробуются по порядку, берётся первый рабочий','textarea',c.mirrors),n=inp('Кэш, МБ (рекомендуется 256)','input',c.cache),d=inp('Где кэш: 0 — в RAM (рекомендуется), 1 — на диске','input',+c.disk),p=inp('Папка дискового кэша','input',c.path),o=inp('Параметры mpv (по умолчанию --profile=fast)','input',c.mpv),w=inp('Информация поверх видео при старте и паузе: 1 — да, 0 — нет','input',+c.overlay);
 el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value,mpv:o.value,overlay:w.value=='1'});$('msg').textContent='Сохранено'})}
 $('go').onclick=$('cat').onchange=()=>load();$('q').onkeydown=e=>{if(e.key=='Enter')load()};
-$('set').onclick=settings;$('marks').onclick=()=>shelf(true);$('hist').onclick=()=>shelf(false);$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+$('set').onclick=settings;$('stop').onclick=async()=>{await stop();$('msg').textContent='Загрузка отменена'};$('marks').onclick=()=>shelf(true);$('hist').onclick=()=>shelf(false);$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
 addEventListener('keydown',e=>{const a=document.activeElement,txt=/INPUT|TEXTAREA/.test(a.tagName);
 if(['Escape','BrowserBack','GoBack'].includes(e.key)||(e.key=='Backspace'&&!txt)){e.preventDefault();show(false);return}
 const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!dir||(txt&&dir[0]))return;
@@ -303,7 +360,9 @@ class W(H):
             elif a=='files':r=files(d['magnet'],d.get('torrent',''))
             elif a=='play':play(d)
             elif a=='library':r=library()
-            elif a=='lib':edit(d)
+            elif a=='lib':
+                with LL:edit(d)
+            elif a=='cancel':cancel()
             elif a=='window':r={'open':WINDOW}
         except Exception as e:r={'error':str(e)};log(f'{self.path}: {e!r}')
         if self.path in('/api/files','/api/play'):say('')
@@ -325,7 +384,7 @@ def window(url):
     WINDOW=False
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 0.8')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 0.9')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         try:

@@ -39,3 +39,6 @@ T=b'd4:infod5:filesld4:pathl5:a.mkveed4:pathl5:b.avieed4:pathl5:c.txteee4:name1:
 g['U'].urlopen=lambda *a,**k:io.BytesIO(T)
 assert g['count']('https://ok.example/1')==2
 print('count OK')
+g['keep']({'h:1':{'time':1,'name':'x'}});g['edit']({'op':'bookmark','key':'h:1'});g['edit']({'op':'delete','key':'h:1'})
+assert g['library']()[0]['bm'];g['edit']({'op':'unbook','key':'h:1'});assert not g['library']()
+print('library OK')

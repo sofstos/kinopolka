@@ -3,6 +3,6 @@ Type=Application
 Name=Кинополка
 Comment=Фильмы и сериалы
 Exec=kinopolka
-Icon=kinopolka
+Icon=kinopolka-media
 Terminal=false
 Categories=AudioVideo;Video;Player;

@@ -34,3 +34,8 @@ g['time']=T
 try:g['buffer']('a'*40,1);raise SystemExit('нет ошибки')
 except Exception as e:assert 'ни байта' in str(e),e
 print('buffer OK')
+import io
+T=b'd4:infod5:filesld4:pathl5:a.mkveed4:pathl5:b.avieed4:pathl5:c.txteee4:name1:xee'
+g['U'].urlopen=lambda *a,**k:io.BytesIO(T)
+assert g['count']('https://ok.example/1')==2
+print('count OK')

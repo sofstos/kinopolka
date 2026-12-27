@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-import json,re,os,html,time,shutil,platform,subprocess,glob,threading,urllib.request as U
+import json,re,os,html,time,shutil,platform,subprocess,glob,shlex,threading,urllib.request as U
 from urllib.parse import quote,urljoin
 from http.server import ThreadingHTTPServer as S,BaseHTTPRequestHandler as H
 D=os.path.expanduser('~/.local/share/kinopolka');os.makedirs(D,exist_ok=True)
 CFG=D+'/config.json';TS='http://127.0.0.1:8090';PORT=8095
-C={'mirrors':'','cache':256,'disk':False,'path':D+'/cache'}
+C={'mirrors':'','cache':256,'disk':False,'path':D+'/cache','mpv':'--profile=fast'}
 if os.path.exists(CFG):C.update(json.load(open(CFG)))
 STATUS='';LOCK=threading.Lock();REPO='https://github.com/sofstos/kinopolka'
 def say(t):
@@ -104,6 +104,25 @@ def files(magnet,torrent=''):
         say(f"Получаю список файлов: {n} с из 180, пиров подключено {t.get('active_peers',0)} из {t.get('total_peers',0)}")
         time.sleep(1)
     raise Exception('Нет видеофайлов или нет раздающих (ждал 180 с)')
+def bdec(b,i=0):
+    c=b[i:i+1]
+    if c==b'i':j=b.index(b'e',i);return int(b[i+1:j]),j+1
+    if c in(b'l',b'd'):
+        i+=1;a=[]
+        while b[i:i+1]!=b'e':v,i=bdec(b,i);a.append(v)
+        return (dict(zip(a[::2],a[1::2])) if c==b'd' else a),i+1
+    j=b.index(b':',i);n=j+1+int(b[i:j]);return b[j+1:n],n
+COUNTS={}
+def count(url):
+    if not url.startswith(('http://','https://')):return 0
+    if url not in COUNTS:
+        info=bdec(U.urlopen(U.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=15).read(5<<20))[0][b'info']
+        names=[f[b'path'][-1] for f in info.get(b'files',[])] or [info[b'name']]
+        COUNTS[url]=sum(bool(re.search(rb'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',x,re.I)) for x in names)
+    return COUNTS[url]
+STATS="""mp.add_periodic_timer(10,function() mp.msg.info(string.format("кадры: потеряно vo=%s декодер=%s, задержано=%s, кэш=%.1f с, hwdec=%s",
+mp.get_property("frame-drop-count"),mp.get_property("decoder-frame-drop-count"),mp.get_property("vo-delayed-frame-count"),
+mp.get_property_number("demuxer-cache-duration",0),mp.get_property("hwdec-current"))) end)"""
 def buffer(h,i):
     err=[]
     def load():
@@ -129,18 +148,19 @@ def play(h,i):
     conf=D+'/input.conf';open(conf,'w').write('ESC quit-watch-later\nBS quit-watch-later\nENTER cycle pause\n')
     buffer(h,int(i))
     say('Запускаю плеер…')
-    out=open(D+'/mpv.log','w')
-    m=subprocess.Popen(['mpv','--fs','--force-window=immediate','--ytdl=no','--network-timeout=600','--msg-level=all=info,ffmpeg=v','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',f'{TS}/stream/video?link={h}&index={int(i)}&play'],stdout=out,stderr=subprocess.STDOUT)
+    out=open(D+'/mpv.log','w');lua=D+'/stats.lua';open(lua,'w').write(STATS)
+    log('параметры mpv: '+C['mpv'])
+    m=subprocess.Popen(['mpv','--fs','--force-window=immediate','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60',*shlex.split(C['mpv']),'--network-timeout=600','--msg-level=all=info,ffmpeg=v','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',f'{TS}/stream/video?link={h}&index={int(i)}&play'],stdout=out,stderr=subprocess.STDOUT)
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
     except subprocess.TimeoutExpired:pass
 PAGE='''<!doctype html><meta charset=utf-8><link rel=icon href=/icon.png><title>Кинополка 0.3</title><style>
 body{margin:0;padding:2vw;background:#172430;color:#eef2f4;font:20px "Noto Sans",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit;background:#243646;border:3px solid transparent;border-radius:6px;padding:.4em .8em}
-:focus{outline:0;border-color:#ffc857}#msg{position:sticky;top:0;background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:16px}
+:focus{outline:0;border-color:#ffc857}#msg{position:sticky;top:0;background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:1fr;gap:12px;margin-top:16px}
 #list button,.row{text-align:left;display:block}.row{width:100%;margin:6px 0}small{display:block;color:#9fc4b7}img{max-width:32%;margin:4px;vertical-align:top;border:3px solid transparent}p{white-space:pre-line;max-width:75ch}textarea{width:100%}[hidden]{display:none!important}</style>
 <div style=text-align:right><button class=f id=ver title="Открыть на GitHub">Кинополка 0.3</button></div><div id=bar><select class=f id=cat><option value=1>Зарубежные фильмы<option value=5>Наши фильмы<option value=4>Зарубежные сериалы<option value=16>Наши сериалы<option value=7>Мультфильмы<option value=10>Аниме<option value=12>Научпоп<option value=0>Всё</select>
-<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button> <button class=f id=prev>Назад</button> <button class=f id=next>Дальше</button> <button class=f id=set>Настройки</button> <button class=f id=full>Во весь экран</button></div><div id=msg></div><div id=list></div><div id=view></div>
+<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button> <button class=f id=set>Настройки</button> <button class=f id=full>Во весь экран</button></div><div id=msg></div><div id=list></div><div id=view></div>
 <script>
 let page=0,last;const $=i=>document.getElementById(i);
 const post=(p,d)=>fetch('/api/'+p,{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(d||{})}).then(r=>r.json());
@@ -151,18 +171,30 @@ let busy=false;async function once(f){if(busy)return;busy=true;try{await f()}fin
 function el(t,txt,par,fn){const e=document.createElement(t);e.textContent=txt;par.append(e);if(fn){e.className='f row';e.onclick=fn}return e}
 const peers=v=>`раздают ${v.s}, качают ${v.l}`;
 function show(on){const v=$('view');v.textContent='';$('list').hidden=$('bar').hidden=on;if(!on)(last||$('q')).focus();return v}
-async function load(){last=null;show(false);const g=await api('list',{q:$('q').value,cat:$('cat').value,page});$('list').textContent='';
-for(const m of g){const b=el('button',m.name+' '+m.year,$('list'),()=>{last=b;open_(m)});el('small',`${peers(m.v[0])}; вариантов: ${m.v.length}`,b)}
-if(!g.length)$('msg').textContent='Ничего не найдено';$('list').querySelector('button')?.focus()}
+let seen,end=true,loading=false,gen=0,chain=Promise.resolve();const cnt=new Map;
+const io=new IntersectionObserver(es=>es.forEach(x=>{if(x.isIntersecting){io.unobserve(x.target);chain=chain.then(()=>count(x.target))}}));
+async function count(e){if(!e.isConnected||!e.dataset.t)return;const u=e.dataset.t;try{if(!cnt.has(u))cnt.set(u,(await post('count',{torrent:u})).n);if(cnt.get(u))e.textContent=`, видеофайлов: ${cnt.get(u)}`}catch(x){}}
+function counter(par,t){const e=document.createElement('span');e.dataset.t=t;par.append(e);io.observe(e)}
+function info(m){const v=m.v,gb=v.map(x=>parseFloat(x.size)*(x.size.includes('TB')?1024:x.size.includes('MB')?1/1024:1)).filter(x=>x>0);
+m.small.textContent=`${gb.length?Math.min(...gb).toFixed(1)+' – '+Math.max(...gb).toFixed(1)+' ГБ; ':''}${peers(v[0])}; вариантов: ${v.length}`;counter(m.small,v[0].torrent)}
+async function load(more){if(more&&(loading||end))return;if(!more){gen++;page=0;seen=new Map;end=false;last=null;show(false);$('list').textContent=''}else page++;
+const my=gen;loading=true;let fresh=0;try{const g=await api('list',{q:$('q').value,cat:$('cat').value,page});if(my!=gen)return;
+for(const n of g){const k=n.name.split('/')[0].trim().toLowerCase()+n.year;let m=seen.get(k);
+if(m){const add=n.v.filter(x=>!m.v.some(y=>y.id==x.id));if(!add.length)continue;m.v.push(...add);m.v.sort((a,b)=>b.s-a.s)}
+else{m=n;seen.set(k,m);const b=el('button',m.name+' '+m.year,$('list'),()=>{last=b;open_(m)});m.small=el('small','',b);if(seen.size==1&&!more)b.focus()}
+fresh++;info(m)}
+if(!fresh){end=true;if(!seen.size)$('msg').textContent='Ничего не найдено'}}catch(x){end=true}finally{if(my==gen){loading=false;setTimeout(near,100)}}}
+function near(){if(!$('list').hidden&&innerHeight+scrollY>document.body.scrollHeight-600)load(true)}
+addEventListener('scroll',near);
 async function open_(m){const v=show(true);el('button','К каталогу',v,()=>show(false)).focus();el('h2',m.name+' '+m.year,v);
-for(const t of m.v){const row=el('button',t.title,v,()=>once(async()=>{const r=await api('files',t),b=document.createElement('div');if(row.nextSibling?.tagName=='DIV')row.nextSibling.remove();row.after(b);for(const f of r.files)el('button','▶ '+f.path,b,()=>once(()=>api('play',{hash:r.hash,id:f.id})));b.querySelector('button').focus();b.scrollIntoView({block:'center'})}));el('small',`${t.size}; ${peers(t)}`,row)}
+for(const t of m.v){const row=el('button',t.title,v,()=>once(async()=>{const r=await api('files',t),b=document.createElement('div');if(row.nextSibling?.tagName=='DIV')row.nextSibling.remove();row.after(b);for(const f of r.files)el('button','▶ '+f.path,b,()=>once(()=>api('play',{hash:r.hash,id:f.id})));b.querySelector('button').focus();b.scrollIntoView({block:'center'})}));counter(el('small',`${t.size}; ${peers(t)}`,row),t.torrent)}
 const c=await api('card',{id:m.v[0].id});el('p',c.text,v);for(const s of c.imgs){const i=el('img','',v);i.src=s;i.className='f';i.tabIndex=0}}
 async function settings(){const c=await api('config'),v=show(true);el('button','К каталогу',v,()=>show(false)).focus();
 const inp=(label,tag,val)=>{el('p',label,v);const e=el(tag,'',v);e.className='f';e.value=val;return e};
-const m=inp('Адреса трекера, по одному в строке. Пробуются по порядку, берётся первый рабочий','textarea',c.mirrors),n=inp('Кэш, МБ (рекомендуется 256)','input',c.cache),d=inp('Где кэш: 0 — в RAM (рекомендуется), 1 — на диске','input',+c.disk),p=inp('Папка дискового кэша','input',c.path);
-el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value});$('msg').textContent='Сохранено'})}
-$('go').onclick=$('cat').onchange=()=>{page=0;load()};$('q').onkeydown=e=>{if(e.key=='Enter'){page=0;load()}};
-$('next').onclick=()=>{page++;load()};$('prev').onclick=()=>{page=Math.max(0,page-1);load()};$('set').onclick=settings;$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+const m=inp('Адреса трекера, по одному в строке. Пробуются по порядку, берётся первый рабочий','textarea',c.mirrors),n=inp('Кэш, МБ (рекомендуется 256)','input',c.cache),d=inp('Где кэш: 0 — в RAM (рекомендуется), 1 — на диске','input',+c.disk),p=inp('Папка дискового кэша','input',c.path),o=inp('Параметры mpv (по умолчанию --profile=fast)','input',c.mpv);
+el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value,mpv:o.value});$('msg').textContent='Сохранено'})}
+$('go').onclick=$('cat').onchange=()=>load();$('q').onkeydown=e=>{if(e.key=='Enter')load()};
+$('set').onclick=settings;$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
 addEventListener('keydown',e=>{const a=document.activeElement,txt=/INPUT|TEXTAREA/.test(a.tagName);
 if(['Escape','BrowserBack','GoBack'].includes(e.key)||(e.key=='Backspace'&&!txt)){e.preventDefault();show(false);return}
 const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!dir||(txt&&dir[0]))return;
@@ -178,7 +210,7 @@ class W(H):
     def do_GET(self):
         if not self.ok():return
         if self.path=='/icon.png':
-            f='/usr/share/icons/hicolor/128x128/apps/kinopolka.png'
+            f='/usr/share/icons/hicolor/128x128/apps/kinopolka-media.png'
             if not os.path.exists(f):return self.send_error(404)
             self.send_response(200);self.send_header('Content-Type','image/png');self.end_headers();self.wfile.write(open(f,'rb').read())
         else:self.send(PAGE,'text/html')
@@ -198,6 +230,7 @@ class W(H):
                 items=parse(page)
                 for x in items:x['torrent']=x['torrent'] and urljoin(base,x['torrent'])
                 r=group(items)
+            elif a=='count':r={'n':count(d['torrent'])}
             elif a=='card':r=card(d['id'])
             elif a=='files':r=files(d['magnet'],d.get('torrent',''))
             elif a=='play':play(d['hash'],d['id'])
@@ -218,7 +251,7 @@ def window(url):
         c=subprocess.run([br,'--app='+url,'--user-data-dir='+D+'/browser','--window-size=1280,720','--no-first-run',*(['--ozone-platform=wayland'] if env['WAYLAND_DISPLAY'] else [])],stdout=out,stderr=out)
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 0.6')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 0.7')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         log('порт занят, открываю окно к работающей копии');gui_env();return window(url)

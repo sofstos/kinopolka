@@ -79,7 +79,7 @@ def start_engine():
 def apply():
     s=json.loads(get(TS+'/settings',{'action':'get'}))
     os.makedirs(C['path'],exist_ok=True)
-    s.update(CacheSize=int(C['cache'])<<20,UseDisk=bool(C['disk']),TorrentsSavePath=C['path'],RemoveCacheOnDrop=True,TorrentDisconnectTimeout=600)
+    s.update(CacheSize=int(C['cache'])<<20,UseDisk=bool(C['disk']),TorrentsSavePath=C['path'],RemoveCacheOnDrop=True,PreloadCache=10,TorrentDisconnectTimeout=600)
     get(TS+'/settings',{'action':'set','sets':s})
 def upload(url):
     if not url.startswith(('http://','https://')):return
@@ -104,16 +104,37 @@ def files(magnet,torrent=''):
         say(f"Получаю список файлов: {n} с из 180, пиров подключено {t.get('active_peers',0)} из {t.get('total_peers',0)}")
         time.sleep(1)
     raise Exception('Нет видеофайлов или нет раздающих (ждал 180 с)')
+def buffer(h,i):
+    err=[]
+    def load():
+        try:get(f'{TS}/stream/video?link={h}&index={i}&preload',t=900)
+        except Exception as e:err.append(repr(e))
+    th=threading.Thread(target=load,daemon=True);th.start()
+    start=last=time.time()
+    while True:
+        time.sleep(1)
+        t=json.loads(get(TS+'/torrents',{'action':'get','hash':h}))
+        got=t.get('preloaded_bytes') or t.get('loaded_size') or 0;size=t.get('preload_size') or 0
+        info=f"Буфер {got/2**20:.1f} из {size/2**20:.0f} МБ, скорость {(t.get('download_speed') or 0)/2**20:.2f} МБ/с, пиров {t.get('active_peers',0)} из {t.get('total_peers',0)}, прошло {time.time()-start:.0f} с"
+        say(info)
+        if time.time()-last>=5:last=time.time();log(info)
+        if got and (not th.is_alive() or got>=min(size or 20<<20,20<<20)):break
+        if not got and time.time()-start>120:raise Exception('За 120 с не получено ни байта: раздающие не отдают данные. Попробуйте другую раздачу')
+        if time.time()-start>600:raise Exception('Буфер не набрался за 10 минут: слишком низкая скорость')
+        if not th.is_alive() and not got:
+            if err:raise Exception('TorrServer: '+err[0])
+    log('буфер готов: '+info)
 def play(h,i):
     if not re.fullmatch('[0-9a-fA-F]{40}',h):raise Exception('Неверный hash')
     conf=D+'/input.conf';open(conf,'w').write('ESC quit-watch-later\nBS quit-watch-later\nENTER cycle pause\n')
-    say('Запускаю плеер, идёт буферизация…')
+    buffer(h,int(i))
+    say('Запускаю плеер…')
     out=open(D+'/mpv.log','w')
-    m=subprocess.Popen(['mpv','--fs','--force-window=immediate','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',f'{TS}/stream/video?link={h}&index={int(i)}&play'],stdout=out,stderr=subprocess.STDOUT)
+    m=subprocess.Popen(['mpv','--fs','--force-window=immediate','--ytdl=no','--network-timeout=600','--msg-level=all=info,ffmpeg=v','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',f'{TS}/stream/video?link={h}&index={int(i)}&play'],stdout=out,stderr=subprocess.STDOUT)
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
     except subprocess.TimeoutExpired:pass
-PAGE='''<!doctype html><meta charset=utf-8><title>Кинополка 0.3</title><style>
+PAGE='''<!doctype html><meta charset=utf-8><link rel=icon href=/icon.png><title>Кинополка 0.3</title><style>
 body{margin:0;padding:2vw;background:#172430;color:#eef2f4;font:20px "Noto Sans",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit;background:#243646;border:3px solid transparent;border-radius:6px;padding:.4em .8em}
 :focus{outline:0;border-color:#ffc857}#msg{position:sticky;top:0;background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:16px}
@@ -155,7 +176,12 @@ class W(H):
         self.send_response(200);self.send_header('Content-Type',t+';charset=utf-8');self.end_headers();self.wfile.write(b.encode())
     def ok(self):return self.headers.get('Host')==f'127.0.0.1:{PORT}'
     def do_GET(self):
-        if self.ok():self.send(PAGE,'text/html')
+        if not self.ok():return
+        if self.path=='/icon.png':
+            f='/usr/share/icons/hicolor/128x128/apps/kinopolka.png'
+            if not os.path.exists(f):return self.send_error(404)
+            self.send_response(200);self.send_header('Content-Type','image/png');self.end_headers();self.wfile.write(open(f,'rb').read())
+        else:self.send(PAGE,'text/html')
     def do_POST(self):
         if not(self.ok() and self.headers.get('X-App')):return self.send_error(403)
         try:
@@ -192,7 +218,7 @@ def window(url):
         c=subprocess.run([br,'--app='+url,'--user-data-dir='+D+'/browser','--window-size=1280,720','--no-first-run',*(['--ozone-platform=wayland'] if env['WAYLAND_DISPLAY'] else [])],stdout=out,stderr=out)
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 0.5')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 0.6')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         log('порт занят, открываю окно к работающей копии');gui_env();return window(url)

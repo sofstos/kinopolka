@@ -21,3 +21,16 @@ g['U'].urlretrieve=dl;g['subprocess'].Popen=P;g['alive']=lambda:bool(up);g['appl
 ts=[threading.Thread(target=g['engine']) for _ in range(2)];[t.start() for t in ts];[t.join() for t in ts]
 assert len(n)==1 and len(up)==1,(n,up)
 print('lock OK')
+import json
+reply={'preloaded_bytes':30<<20,'preload_size':25<<20}
+g['get']=lambda u,d=None,t=20:json.dumps(reply)
+g['buffer']('a'*40,1)
+reply={};clock=[0]
+class T:
+    strftime=staticmethod(time.strftime);sleep=staticmethod(lambda x:None)
+    @staticmethod
+    def time():clock[0]+=10;return clock[0]
+g['time']=T
+try:g['buffer']('a'*40,1);raise SystemExit('нет ошибки')
+except Exception as e:assert 'ни байта' in str(e),e
+print('buffer OK')

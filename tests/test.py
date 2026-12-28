@@ -42,3 +42,6 @@ print('count OK')
 g['keep']({'h:1':{'time':1,'name':'x'}});g['edit']({'op':'bookmark','key':'h:1'});g['edit']({'op':'delete','key':'h:1'})
 assert g['library']()[0]['bm'];g['edit']({'op':'unbook','key':'h:1'});assert not g['library']()
 print('library OK')
+g['site']=lambda p,need='':('https://ok.example','<h1>Имя</h1><table id="details"><tr><td class="header">Раздают</td><td>14</td></tr><tr><td class="header">Качают</td><td>2</td></tr><tr><td class="header">Размер</td><td>8.71 GB  (1 Bytes)</td></tr></table>')
+c=g['card'](1);assert (c['s'],c['l'],c['size'],c['title'])==(14,2,'8.71 GB','Имя'),c
+print('card OK')

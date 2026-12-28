@@ -184,6 +184,8 @@ local function savewin()
 end
 local function save()
  savewin()
+ local vf,v=os.getenv("KP_VOL"),mp.get_property_number("volume")
+ if vf and v then local o=io.open(vf,"w");if o then o:write(string.format("%.0f",v));o:close() end end
  local p,d=mp.get_property_number("time-pos"),mp.get_property_number("duration")
  local u=mp.get_property("path") or ""
  local h,i,dir=u:match("link=(%x+)"),u:match("index=(%d+)"),os.getenv("KP_DIR")
@@ -205,6 +207,10 @@ mp.observe_property("fullscreen","bool",function(_,v)
   local x=mp.command_native({name="subprocess",args={"wlrctl","toplevel","focus","app_id:mpv"},capture_stderr=true,playback_only=false})
   mp.msg.info("фокус: fullscreen="..tostring(v)..", wlrctl="..tostring(x and x.status).." "..tostring(x and x.stderr)) end) end)
 mp.observe_property("focused","bool",function(_,v) mp.msg.info("focused="..tostring(v)) end)
+local entered=false
+mp.register_event("playback-restart",function()
+ if entered then return end entered=true
+ mp.add_timeout(0.7,function() mp.set_property_bool("fullscreen",true) end) end)
 mp.register_event("file-loaded",function() show(6) end)
 mp.observe_property("pause","bool",function(_,v) if v then show() else hide() end end)
 """
@@ -280,8 +286,8 @@ def play(d):
             if re.fullmatch(r'\d+x\d+',x):fit=x
     except OSError:pass
     open(old,'w').write(res)
-    env=dict(os.environ,KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
-    PLAYER=m=subprocess.Popen(['mpv','--fs','--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),*args],stdout=out,stderr=subprocess.STDOUT,env=env)
+    env=dict(os.environ,KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
+    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),*args],stdout=out,stderr=subprocess.STDOUT,env=env)
     PLAYING=h;CUR=None
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
@@ -357,6 +363,7 @@ box.className='item';const act=(t,f,tip)=>{const b=el('button','',box,()=>once(f
 const go=async restart=>{const r=await api('files',e);await api('play',{...e,hash:r.hash,restart})};
 const tor=e.m?e.m.v[0].torrent:e.torrent;
 if(!e.m){act('Продолжить',()=>go(false));act('Заново',()=>go(true))}
+if(e.m){const h=e.m.v.length==1&&hs(e.m.v[0]),last=d.find(x=>!x.m&&!x.hidden&&x.hash==h);if(last)act('Продолжить',async()=>{const q=await api('files',last);await api('play',{...last,hash:q.hash})},last.name)}
 if(e.m||tor)act('Найти раздачу',()=>nav(()=>open_(e.m||{name:e.name,year:'',v:[asT(e)]})));
 if(tor){act('Copy link',()=>link(tor,false));act('В браузер',()=>link(tor,true))}
 if(!bm)act(e.bm?'★':'☆',async()=>{await api('lib',{op:'bookmark',key:e.key});await shelf(bm)},'Закладка');
@@ -366,7 +373,7 @@ const inp=(label,tag,val)=>{el('p',label,v);const e=el(tag,'',v);e.className='f'
 const m=inp('Адреса трекера, по одному в строке. Пробуются по порядку, берётся первый рабочий','textarea',c.mirrors),n=inp('Кэш, МБ (рекомендуется 256)','input',c.cache),d=inp('Где кэш: 0 — в RAM (рекомендуется), 1 — на диске','input',+c.disk),p=inp('Папка дискового кэша','input',c.path),o=inp('Параметры mpv (по умолчанию --profile=fast)','input',c.mpv),w=inp('Информация поверх видео при старте и паузе: 1 — да, 0 — нет','input',+c.overlay);
 el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value,mpv:o.value,overlay:w.value=='1'});$('msg').textContent='Сохранено'})}
 $('go').onclick=()=>load();$('cat').onchange=()=>{post('ui',{cat:$('cat').value});load()};$('q').onkeydown=e=>{if(e.key=='Enter')load()};
-$('set').onclick=()=>nav(settings);$('back').onclick=back;$('help').onclick=()=>nav(help);let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{if(!document.fullscreenElement&&innerHeight<screen.height-80)post('ui',{w:outerWidth,h:outerHeight})},700)});$('cata').onclick=()=>{stack=[];cur=catalog;catalog()};$('stop').onclick=async()=>{await stop();$('msg').textContent='Загрузка отменена'};$('marks').onclick=()=>nav(()=>shelf(true));$('hist').onclick=()=>nav(()=>shelf(false));$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+$('set').onclick=()=>nav(settings);$('back').onclick=back;$('help').onclick=()=>nav(help);let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{if(!document.fullscreenElement&&innerHeight<screen.height-20)post('ui',{w:outerWidth,h:outerHeight})},700)});$('cata').onclick=()=>{stack=[];cur=catalog;catalog()};$('stop').onclick=async()=>{await stop();$('msg').textContent='Загрузка отменена'};$('marks').onclick=()=>nav(()=>shelf(true));$('hist').onclick=()=>nav(()=>shelf(false));$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
 addEventListener('keydown',e=>{const a=document.activeElement,txt=/INPUT|TEXTAREA/.test(a.tagName);
 if(['Escape','BrowserBack','GoBack'].includes(e.key)||(e.key=='Backspace'&&!txt)){e.preventDefault();back();return}
 const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!dir||(txt&&dir[0]))return;
@@ -399,7 +406,7 @@ class W(H):
             elif a=='list':r=listing(d['q'].strip(),int(d['cat']),int(d['page']))
             elif a=='ui':
                 if 'cat' in d:C['cat']=str(d['cat'])
-                if 'w' in d:C['geom']=[resolution(),int(d['w']),int(d['h'])]
+                if 'w' in d:C['geom']=[resolution(),int(d['w']),int(d['h'])];log(f"сохранён размер окна {d['w']}x{d['h']}")
                 json.dump(C,open(CFG,'w'))
             elif a=='count':r={'n':count(d['torrent'])}
             elif a=='card':r=card(d['id'])
@@ -443,18 +450,21 @@ def listing(q,c,p):
     with ThreadPoolExecutor(4) as ex:items=[x for a in ex.map(one,[c] if c else [1,5,4,16,7,10,12]) for x in a]
     if not c:items.sort(key=lambda x:-int(x['id']))
     return group(items)
+def volume():
+    try:return str(min(200,int(open(D+'/volume').read())))
+    except Exception:return '100'
 def window(url):
     global WINDOW
     WINDOW=True
     br=shutil.which('chromium') or shutil.which('chromium-browser')
     env={k:os.environ.get(k) for k in('DISPLAY','WAYLAND_DISPLAY','XDG_SESSION_TYPE')}
-    log(f'окно: {br} {env}')
+    log(f"окно: {br} {env}, сохранённый размер: {C['geom']}")
     with open(D+'/chromium.log','a') as out:
         c=subprocess.run([br,'--app='+url,'--user-data-dir='+D+'/browser','--window-size='+(f"{C['geom'][1]},{C['geom'][2]}" if C['geom'] and C['geom'][0]==resolution() else '1280,720'),'--no-first-run',*(['--ozone-platform=wayland'] if env['WAYLAND_DISPLAY'] else [])],stdout=out,stderr=out)
     WINDOW=False
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.2')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.3')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         try:

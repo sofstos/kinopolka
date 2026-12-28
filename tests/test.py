@@ -45,3 +45,6 @@ print('library OK')
 g['site']=lambda p,need='':('https://ok.example','<h1>Имя</h1><table id="details"><tr><td class="header">Раздают</td><td>14</td></tr><tr><td class="header">Качают</td><td>2</td></tr><tr><td class="header">Размер</td><td>8.71 GB  (1 Bytes)</td></tr></table>')
 c=g['card'](1);assert (c['s'],c['l'],c['size'],c['title'])==(14,2,'8.71 GB','Имя'),c
 print('card OK')
+g['site']=lambda p,need='':('https://ok.example','<tr a><a href="/download/%s">d</a><a href="magnet:?x">m</a><a href="/torrent/1/a">N%s (2026)</a>'%((p.split('/')[3],)*2))
+a=g['listing']('',0,0);assert len(a)==7 and a[0]['v'][0]['torrent']=='https://ok.example/download/16',a[0]
+print('all OK')

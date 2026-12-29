@@ -48,3 +48,8 @@ print('card OK')
 g['site']=lambda p,need='':('https://ok.example','<tr a><a href="/download/%s">d</a><a href="magnet:?x">m</a><a href="/torrent/%s/a">N%s (2026)</a>'%((p.split("/")[3],)*3))
 a=g['listing']('',0,0);assert len(a)==7 and a[0]['v'][0]['torrent']=='https://ok.example/download/16',a[0]
 print('all OK')
+g['time']=time
+old=time.time()-10*86400
+g['keep']({'a:1':{'time':old},'a:2':{'time':time.time()},'a:3':{'time':old,'bm':True}})
+assert g['prune'](7,True)['n']==2;g['prune'](7,False);assert sorted(g['lib']())==['a:2','a:3']
+print('prune OK')

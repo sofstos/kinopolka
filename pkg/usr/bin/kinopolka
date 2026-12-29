@@ -5,7 +5,7 @@ from urllib.parse import quote,urljoin
 from http.server import ThreadingHTTPServer as S,BaseHTTPRequestHandler as H
 D=os.path.expanduser('~/.local/share/kinopolka');os.makedirs(D,exist_ok=True)
 CFG=D+'/config.json';TS='http://127.0.0.1:8090';PORT=8095
-C={'mirrors':'','cache':256,'disk':False,'path':D+'/cache','mpv':'--profile=fast','overlay':True,'cat':'0','geom':None}
+C={'mirrors':'','cache':256,'disk':False,'path':D+'/cache','mpv':'--profile=fast','overlay':True,'cat':'0','list_font':18,'list_alpha':30,'list_w':50,'list_h':90,'geom':None}
 if os.path.exists(CFG):C.update(json.load(open(CFG)))
 STATUS='';LOCK=threading.Lock();REPO='https://github.com/sofstos/kinopolka'
 def say(t):
@@ -148,6 +148,19 @@ def library():
         if 'm' not in e:e['pos'],e['dur']=position(k)
         out.append(e)
     return sorted(out,key=lambda e:-e['time'])
+def prune(days,dry):
+    l=lib();n=0
+    for k,e in list(l.items()):
+        if 'm' in e or e.get('hidden'):continue
+        pos,dur=position(k)
+        if not((dur and pos>dur*.9) if days==0 else time.time()-e['time']>days*86400):continue
+        n+=1
+        if dry:continue
+        e['hidden']=True
+        if os.path.exists(posfile(k)):os.remove(posfile(k))
+        if not e.get('bm'):del l[k]
+    if not dry:keep(l)
+    return {'n':n}
 def edit(d):
     l=lib();op=d['op'];k=d.get('key')
     if op=='file':
@@ -214,7 +227,7 @@ mp.register_event("playback-restart",function()
 local menu=mp.create_osd_overlay("ass-events");menu.res_x=1280;menu.res_y=720;menu.z=10
 local titles={};for t in (os.getenv("KP_TITLES") or ""):gmatch("[^\\n]+") do titles[#titles+1]=t end
 local sel,top,open,idle=1,1,false,nil
-local KEYS={"UP","DOWN","ENTER","KP_ENTER","BS","ESC","WHEEL_UP","WHEEL_DOWN","MBTN_LEFT"}
+local KEYS={"UP","DOWN","ENTER","KP_ENTER","BS","ESC","BACK","MBTN_BACK","WHEEL_UP","WHEEL_DOWN","MBTN_LEFT"}
 local function close() if not open then return end open=false;menu:remove();for _,k in ipairs(KEYS) do mp.remove_key_binding("pl_"..k) end end
 local function mark(n)
  local u=mp.get_property("playlist/"..(n-1).."/filename") or ""
@@ -223,15 +236,20 @@ local function mark(n)
  local p,d=f:read("*n","*n");f:close()
  if p and d and d>0 then if p>d*0.9 then return "✓ " elseif p>10 then return "● " end end
  return "" end
+local cfg={};for v in (os.getenv("KP_LIST") or "18,30,50,90"):gmatch("%d+") do cfg[#cfg+1]=tonumber(v) end
+local fs,tr,W,H=cfg[1],cfg[2],12.8*cfg[3],7.2*cfg[4]
+local x0,y0,step=math.max(20,1260-W),(720-H)/2,fs*1.8
+local rows=math.max(1,math.floor((H-fs*2.5)/step))
 local function draw()
  local count=mp.get_property_number("playlist-count",0)
- if sel<top then top=sel elseif sel>top+11 then top=sel-11 end
- local a={"{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H000000&\\\\1a&H50&\\\\p1}m 620 20 l 1260 20 1260 700 620 700{\\\\p0}",
-  "{\\\\an7\\\\pos(640,35)\\\\bord0\\\\fs28}Список ("..sel.." из "..count..")"}
- for n=top,math.min(count,top+11) do
+ if sel<top then top=sel elseif sel>top+rows-1 then top=sel-rows+1 end
+ local x1,y1=x0+W,y0+H
+ local a={string.format("{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H000000&\\\\1a&H%02X&\\\\p1}m %d %d l %d %d %d %d %d %d{\\\\p0}",math.floor(tr*2.55),x0,y0,x1,y0,x1,y1,x0,y1),
+  string.format("{\\\\an7\\\\pos(%d,%d)\\\\bord0\\\\fs%d}Список (%d из %d)",x0+15,y0+10,fs,sel,count)}
+ for n=top,math.min(count,top+rows-1) do
   local t=(titles[n] or ("Файл "..n)):gsub("[{}\\\\]"," ")
   local c=n==sel and "&H57C8FF&" or "&HFFFFFF&"
-  a[#a+1]="{\\\\an7\\\\pos(640,"..(85+(n-top)*50)..")\\\\clip(630,20,1250,700)\\\\q2\\\\bord0\\\\fs26\\\\1c"..c.."}"..(n==sel and "▶ " or "   ")..mark(n)..t
+  a[#a+1]=string.format("{\\\\an7\\\\pos(%d,%d)\\\\clip(%d,%d,%d,%d)\\\\q2\\\\bord0\\\\fs%d\\\\1c%s}",x0+15,y0+fs*2.2+(n-top)*step,x0+10,y0,x1-10,y1,fs,c)..(n==sel and "▶ " or "   ")..mark(n)..t
  end
  menu.data=table.concat(a,"\\n");menu:update()
  if idle then idle:kill() end;idle=mp.add_timeout(20,close) end
@@ -239,11 +257,11 @@ local function move(x) local c=mp.get_property_number("playlist-count",1);sel=ma
 local function play() mp.set_property_number("playlist-pos",sel-1);mp.set_property_bool("pause",false);close() end
 local function click()
  local m,h=mp.get_property_native("mouse-pos"),mp.get_property_number("osd-height",0)
- if m and h>0 then local n=top+math.floor((m.y*720/h-85)/50)
-  if n>=top and n<=math.min(mp.get_property_number("playlist-count",0),top+11) then sel=n;play() return end end
+ if m and h>0 then local n=top+math.floor((m.y*720/h-y0-fs*2.2)/step)
+  if n>=top and n<=math.min(mp.get_property_number("playlist-count",0),top+rows-1) then sel=n;play() return end end
  close() end
 local acts={UP=function() move(-1) end,DOWN=function() move(1) end,WHEEL_UP=function() move(-1) end,WHEEL_DOWN=function() move(1) end,
- ENTER=play,KP_ENTER=play,BS=close,ESC=close,MBTN_LEFT=click}
+ ENTER=play,KP_ENTER=play,BS=close,ESC=close,BACK=close,MBTN_BACK=close,MBTN_LEFT=click}
 mp.add_key_binding(nil,"kp_list",function()
  if open then close() return end
  open=true;sel=mp.get_property_number("playlist-pos",0)+1;top=math.max(1,sel-5)
@@ -252,7 +270,7 @@ mp.add_key_binding(nil,"kp_list",function()
 mp.register_event("file-loaded",function() show(6) end)
 mp.observe_property("pause","bool",function(_,v) if v then show() else hide() end end)
 """
-KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nMENU script-binding kp_list\np script-binding kp_list\nMBTN_RIGHT script-binding kp_list\nMBTN_LEFT cycle pause\nHOME cycle fullscreen\nHOMEPAGE cycle fullscreen\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
+KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nBACK script-binding kp_quit\nMENU script-binding kp_list\np script-binding kp_list\nMBTN_RIGHT script-binding kp_list\nMBTN_LEFT cycle pause\nHOME cycle fullscreen\nHOMEPAGE cycle fullscreen\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
 JOB=0;CUR=None;PLAYING=None;LL=threading.Lock()
 def drop(h):
     if PLAYER and PLAYER.poll() is None and PLAYING==h:return
@@ -326,8 +344,9 @@ def play(d):
             if re.fullmatch(r'\d+x\d+',x):fit=x
     except OSError:pass
     open(old,'w').write(res)
-    env=dict(os.environ,KP_TITLES='\n'.join(t.replace('\n',' ') for _,t in items),KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
-    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),f'--playlist-start={sel}',*args],stdout=out,stderr=subprocess.STDOUT,env=env)
+    lim=lambda k,a,b:str(max(a,min(b,int(C[k]))))
+    env=dict(os.environ,KP_LIST=','.join((lim('list_font',10,60),lim('list_alpha',0,90),lim('list_w',20,95),lim('list_h',30,100))),KP_TITLES='\n'.join(t.replace('\n',' ') for _,t in items),KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
+    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--msg-level=all=info,input=debug','--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),f'--playlist-start={sel}',*args],stdout=out,stderr=subprocess.STDOUT,env=env)
     PLAYING=h;CUR=None
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
@@ -338,10 +357,10 @@ def play(d):
 PAGE='''<!doctype html><meta charset=utf-8><link rel=icon href=/icon.png><title>Кинополка 0.3</title><style>
 body{margin:0;padding:2vw;background:#172430;color:#eef2f4;font:20px "Noto Sans",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit;background:#243646;border:3px solid transparent;border-radius:6px;padding:.4em .8em}
-:focus{outline:0;border-color:#ffc857}html{scroll-padding-top:9em}#top{position:sticky;top:0;background:#172430;padding:4px 0;z-index:1}.item{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0}.item p{flex-basis:100%;margin:0}.item button,.line>button:not(.row){font-size:16px;padding:.25em .6em}svg{width:1.2em;height:1.2em;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:2}#nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.line{display:flex;gap:6px;align-items:center}.line .row{flex:1}#msg{background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:1fr;gap:12px;margin-top:16px}
+:focus{outline:0;border-color:#ffc857}html{scroll-padding-top:9em}#top{position:sticky;top:0;background:#172430;padding:4px 0;z-index:1}.item{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0}.item p{flex-basis:100%;margin:0}.item button,.line>button:not(.row){font-size:16px;padding:.25em .6em}svg{width:1.2em;height:1.2em;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:2}#pop{position:fixed;z-index:5;top:12vh;left:50%;transform:translateX(-50%);background:#0f1a24;padding:12px;border:2px solid #ffc857;border-radius:8px;min-width:16em}#pop button{display:block;width:100%;margin:4px 0;text-align:left}#pop[hidden]{display:none}#nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.line{display:flex;gap:6px;align-items:center}.line .row{flex:1}#msg{background:#ffc857;color:#172430;padding:.5em;border-radius:6px}#msg:empty{display:none}#list{display:grid;grid-template-columns:1fr;gap:12px;margin-top:16px}
 #list button,.row{text-align:left;display:block}.row{width:100%;margin:6px 0}small{display:block;color:#9fc4b7}img{max-width:32%;margin:4px;vertical-align:top;border:3px solid transparent}p{white-space:pre-line;max-width:75ch}textarea{width:100%}[hidden]{display:none!important}</style>
 <div id=bar><select class=f id=cat><option value=0>Все<option value=1>Зарубежные фильмы<option value=5>Наши фильмы<option value=4>Зарубежные сериалы<option value=16>Наши сериалы<option value=7>Мультфильмы<option value=10>Аниме<option value=12>Научпоп</select>
-<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button></div><div id=top><div id=nav><button class=f id=back>← Назад</button><button class=f id=cata>Каталог</button><button class=f id=marks>Закладки</button><button class=f id=hist>История</button><button class=f id=set>Настройки</button><button class=f id=help title=Справка>?</button><button class=f id=full>Во весь экран</button><button class=f id=ver style=margin-left:auto title="Открыть на GitHub">Кинополка 0.3</button></div><div id=msg></div><button class=f id=stop hidden>Отменить загрузку</button></div><div id=list></div><div id=view></div>
+<input class=f id=q placeholder="Название"> <button class=f id=go>Найти</button></div><div id=top><div id=nav><button class=f id=back>← Назад</button><button class=f id=cata>Каталог</button><button class=f id=marks>Закладки</button><button class=f id=hist>История</button><button class=f id=set>Настройки</button><button class=f id=help title=Справка>?</button><button class=f id=full>Во весь экран</button><button class=f id=ver style=margin-left:auto title="Открыть на GitHub">Кинополка 0.3</button></div><div id=msg></div><button class=f id=stop hidden>Отменить загрузку</button></div><div id=list></div><div id=pop hidden></div><div id=view></div>
 <script>
 let page=0,last;const $=i=>document.getElementById(i);
 const post=(p,d)=>fetch('/api/'+p,{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(d||{})}).then(r=>r.json());
@@ -407,17 +426,29 @@ if(e.m){const h=e.m.v.length==1&&hs(e.m.v[0]),last=d.find(x=>!x.m&&!x.hidden&&x.
 if(e.m||tor)act('Найти раздачу',()=>nav(()=>open_(e.m||{name:e.name,year:'',v:[asT(e)]})));
 if(tor){act('Copy link',()=>link(tor,false));act('В браузер',()=>link(tor,true))}
 if(!bm)act(e.bm?'★':'☆',async()=>{await api('lib',{op:'bookmark',key:e.key});await shelf(bm)},'Закладка');
-act(bm?NOSTAR:HIST,async()=>{await api('lib',{op:bm?'unbook':'delete',key:e.key});await shelf(bm)},bm?'Убрать из закладок':'Удалить из истории')}}
+act(bm?NOSTAR:HIST,async()=>{await api('lib',{op:bm?'unbook':'delete',key:e.key});await shelf(bm)},bm?'Убрать из закладок':'Удалить из истории')}
+if(!bm)cleaner(v)}
+function cleaner(v){el('h2','Удалить старше…',v);const sel=el('select','',v);sel.className='f';
+for(const[n,t]of[[0,'Просмотренные'],[3,'Старше трёх дней'],[7,'Старше недели'],[20,'Старше 20 дней'],[30,'Старше месяца'],[90,'Старше 3 месяцев'],[180,'Старше полугода'],[365,'Старше года']])sel.add(new Option(t,n));
+const out=el('div','',v);sel.onchange=()=>out.textContent='';
+el('button','Удалить…',v,async()=>{const days=+sel.value,n=(await api('prune',{days,dry:true})).n;out.textContent='';if(!n){out.textContent='Подходящих записей нет';return}
+el('button',`Да, удалить записей: ${n}`,out,async()=>{await api('prune',{days});await shelf(false)}).focus()})}
 async function settings(){const c=await api('config'),v=show(true);$('back').focus();
 const inp=(label,tag,val)=>{el('p',label,v);const e=el(tag,'',v);e.className='f';e.value=val;return e};
 const m=inp('Адреса трекера, по одному в строке. Пробуются по порядку, берётся первый рабочий','textarea',c.mirrors),n=inp('Кэш, МБ (рекомендуется 256)','input',c.cache),d=inp('Где кэш: 0 — в RAM (рекомендуется), 1 — на диске','input',+c.disk),p=inp('Папка дискового кэша','input',c.path),o=inp('Параметры mpv (по умолчанию --profile=fast)','input',c.mpv),w=inp('Информация поверх видео при старте и паузе: 1 — да, 0 — нет','input',+c.overlay);
-el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value,mpv:o.value,overlay:w.value=='1'});$('msg').textContent='Сохранено'})}
+el('h2','Оверлей: список серий',v);const ls=[['list_font','Размер шрифта (10–60)'],['list_alpha','Прозрачность фона, % (0–90)'],['list_w','Ширина, % экрана (20–95)'],['list_h','Высота, % экрана (30–100)']].map(([k,t])=>[k,inp(t,'input',c[k])]);
+el('button','Сохранить',v,async()=>{await api('save',{mirrors:m.value,cache:+n.value||256,disk:d.value=='1',path:p.value,mpv:o.value,overlay:w.value=='1',...Object.fromEntries(ls.map(([k,e])=>[k,parseInt(e.value)||c[k]]))});$('msg').textContent='Сохранено'})}
 $('go').onclick=()=>load();$('cat').onchange=()=>{post('ui',{cat:$('cat').value});load()};$('q').onkeydown=e=>{if(e.key=='Enter')load()};
 $('set').onclick=()=>nav(settings);$('back').onclick=back;$('help').onclick=()=>nav(help);let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{if(!document.fullscreenElement&&innerHeight<screen.height-20)post('ui',{w:outerWidth,h:outerHeight})},700)});$('cata').onclick=()=>{stack=[];cur=catalog;catalog()};$('stop').onclick=async()=>{await stop();$('msg').textContent='Загрузка отменена'};$('marks').onclick=()=>nav(()=>shelf(true));$('hist').onclick=()=>nav(()=>shelf(false));$('ver').onclick=()=>post('repo');$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
-addEventListener('keydown',e=>{const a=document.activeElement,txt=/INPUT|TEXTAREA/.test(a.tagName);
+let prev;function closePop(){$('pop').hidden=true;prev?.focus()}
+function openPop(){const p=$('pop');if(!p.hidden)return closePop();prev=document.activeElement;p.textContent='';
+for(const id of['back','cata','marks','hist','set','help','full'])el('button',id=='help'?'Справка':$(id).textContent,p,()=>{closePop();$(id).click()});p.hidden=false;p.firstChild.focus()}
+addEventListener('contextmenu',e=>{if(e.button==2&&/INPUT|TEXTAREA/.test(e.target.tagName))return;e.preventDefault();openPop()});
+addEventListener('keydown',e=>{if(e.key=='ContextMenu'){e.preventDefault();openPop();return}
+if(!$('pop').hidden&&['Escape','BrowserBack','GoBack','Backspace'].includes(e.key)){e.preventDefault();closePop();return}const a=document.activeElement,txt=/INPUT|TEXTAREA/.test(a.tagName);
 if(['Escape','BrowserBack','GoBack'].includes(e.key)||(e.key=='Backspace'&&!txt)){e.preventDefault();back();return}
 const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!dir||(txt&&dir[0]))return;
-const r=a.getBoundingClientRect();let best,score=1e9;for(const x of document.querySelectorAll('.f,#list button')){if(x==a||!x.offsetParent)continue;const q=x.getBoundingClientRect(),dx=q.x+q.width/2-r.x-r.width/2,dy=q.y+q.height/2-r.y-r.height/2,fwd=dx*dir[0]+dy*dir[1];if(fwd<5)continue;const s=fwd+3*Math.abs(dx*dir[1]+dy*dir[0]);if(s<score){score=s;best=x}}
+const r=a.getBoundingClientRect();let best,score=1e9;for(const x of document.querySelectorAll($('pop').hidden?'.f,#list button':'#pop button')){if(x==a||!x.offsetParent)continue;const q=x.getBoundingClientRect(),dx=q.x+q.width/2-r.x-r.width/2,dy=q.y+q.height/2-r.y-r.height/2,fwd=dx*dir[0]+dy*dir[1];if(fwd<5)continue;const s=fwd+3*Math.abs(dx*dir[1]+dy*dir[0]);if(s<score){score=s;best=x}}
 e.preventDefault();if(best){best.focus();best.scrollIntoView({block:'nearest'})}else scrollBy(0,dir[1]*200)});
 $('q').focus();api('config').then(c=>{$('cat').value=c.cat;c.mirrors?load():settings()});
 </script>'''
@@ -456,6 +487,8 @@ class W(H):
             elif a=='lib':
                 with LL:edit(d)
             elif a=='cancel':cancel()
+            elif a=='prune':
+                with LL:r=prune(int(d['days']),bool(d.get('dry')))
             elif a=='link':
                 n=re.search(r'/download/(\d+)',d['torrent'])
                 if not(n and urls()):raise Exception('Нет адреса раздачи')
@@ -504,7 +537,7 @@ def window(url):
     WINDOW=False
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.4')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.5')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         try:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from concurrent.futures import ThreadPoolExecutor
-import json,re,os,html,time,shutil,platform,subprocess,glob,shlex,threading,urllib.request as U
+import json,re,os,html,time,shutil,platform,subprocess,hashlib,glob,shlex,threading,urllib.request as U
 from urllib.parse import quote,urljoin
 from http.server import ThreadingHTTPServer as S,BaseHTTPRequestHandler as H
 D=os.path.expanduser('~/.local/share/kinopolka');os.makedirs(D,exist_ok=True)
@@ -90,8 +90,7 @@ def apply():
 def upload(url):
     if not url.startswith(('http://','https://')):return
     try:
-        data=U.urlopen(U.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=20).read(5<<20)
-        if data[:1]!=b'd':raise Exception('это не torrent-файл')
+        data=tcache(url)
         body=b'--kp\r\nContent-Disposition: form-data; name="save"\r\n\r\ntrue\r\n--kp\r\nContent-Disposition: form-data; name="file"; filename="a.torrent"\r\n\r\n'+data+b'\r\n--kp--\r\n'
         q=U.Request(TS+'/torrent/upload',body,{'Content-Type':'multipart/form-data; boundary=kp'})
         return json.load(U.urlopen(q,timeout=30))['hash']
@@ -121,10 +120,22 @@ def bdec(b,i=0):
         return (dict(zip(a[::2],a[1::2])) if c==b'd' else a),i+1
     j=b.index(b':',i);n=j+1+int(b[i:j]);return b[j+1:n],n
 COUNTS={}
+def tcache(url):
+    os.makedirs(D+'/torrents',exist_ok=True)
+    f=D+'/torrents/'+hashlib.sha1(url.encode()).hexdigest()
+    old=os.path.exists(f)
+    if old and time.time()-os.path.getmtime(f)<86400:return open(f,'rb').read()
+    try:
+        data=U.urlopen(U.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=20).read(5<<20)
+        if data[:1]!=b'd':raise Exception('это не torrent-файл')
+        open(f,'wb').write(data);return data
+    except Exception as e:
+        if old:log(f'берём старый torrent-файл: {e!r}');return open(f,'rb').read()
+        raise
 def count(url):
     if not url.startswith(('http://','https://')):return 0
     if url not in COUNTS:
-        info=bdec(U.urlopen(U.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=15).read(5<<20))[0][b'info']
+        info=bdec(tcache(url))[0][b'info']
         names=[f[b'path'][-1] for f in info.get(b'files',[])] or [info[b'name']]
         COUNTS[url]=sum(bool(re.search(rb'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',x,re.I)) for x in names)
     return COUNTS[url]
@@ -273,22 +284,37 @@ local pic=mp.create_osd_overlay("ass-events");pic.res_x=1280;pic.res_y=720;pic.z
 local props={{"brightness","Яркость"},{"contrast","Контрастность"},{"saturation","Насыщенность"},{"gamma","Гамма"},{"hue","Оттенок"}}
 local ps,popen,pidle=1,false,nil
 local PK={"UP","DOWN","LEFT","RIGHT","ENTER","KP_ENTER","BS","ESC","GO_BACK","MBTN_BACK"}
+local tog={{"deband","Сглаживание полос"},{"scale","Мягкое масштабирование"},{"nr","Шумоподавление"}}
+local function get(k)
+ if k=="deband" then return mp.get_property_bool("deband") elseif k=="scale" then return mp.get_property("scale")=="spline36" end
+ return (mp.get_property("vf") or ""):find("hqdn3d")~=nil end
+local function set(k,v)
+ if get(k)==v then return end
+ if k=="deband" then mp.set_property_bool("deband",v)
+ elseif k=="scale" then local x=v and "spline36" or "bilinear";mp.set_property("scale",x);mp.set_property("cscale",x)
+ else mp.commandv("vf",v and "add" or "remove",v and "@nr:hqdn3d" or "@nr") end end
+local total=#props+#tog+1
 local function pclose()
  if not popen then return end popen=false;pic:remove()
  for _,k in ipairs(PK) do mp.remove_key_binding("pic_"..k) end
  local f=os.getenv("KP_PIC") and io.open(os.getenv("KP_PIC"),"w")
- if f then for _,x in ipairs(props) do f:write(string.format("%d ",mp.get_property_number(x[1],0))) end;f:close() end end
+ if f then for _,x in ipairs(props) do f:write(string.format("%d ",mp.get_property_number(x[1],0))) end
+  for _,x in ipairs(tog) do f:write(get(x[1]) and "1 " or "0 ") end;f:close() end end
 local function pdraw()
- local a={"{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H000000&\\\\1a&H50&\\\\p1}m 40 420 l 520 420 520 700 40 700{\\\\p0}"}
- for n=1,#props+1 do
-  local x=props[n];local t=x and (x[2]..":  "..mp.get_property_number(x[1],0)) or "Сбросить (OK)"
-  a[#a+1]=string.format("{\\\\an7\\\\pos(60,%d)\\\\bord0\\\\fs24\\\\1c%s}",390+n*44,n==ps and "&H57C8FF&" or "&HFFFFFF&")..t
+ local a={"{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H000000&\\\\1a&H50&\\\\p1}m 40 290 l 560 290 560 700 40 700{\\\\p0}"}
+ for n=1,total do
+  local x,y=props[n],tog[n-#props]
+  local t=x and (x[2]..":  "..mp.get_property_number(x[1],0)) or y and (y[2]..":  "..(get(y[1]) and "вкл" or "выкл")) or "Сбросить (OK)"
+  a[#a+1]=string.format("{\\\\an7\\\\pos(60,%d)\\\\bord0\\\\fs24\\\\1c%s}",260+n*44,n==ps and "&H57C8FF&" or "&HFFFFFF&")..t
  end
  pic.data=table.concat(a,"\\n");pic:update()
  if pidle then pidle:kill() end;pidle=mp.add_timeout(15,pclose) end
-local function change(d) local x=props[ps];if x then mp.set_property_number(x[1],math.max(-100,math.min(100,mp.get_property_number(x[1],0)+d))) end;pdraw() end
-local function step(d) ps=(ps-1+d)%(#props+1)+1;pdraw() end
-local function ok() if ps>#props then for _,x in ipairs(props) do mp.set_property_number(x[1],0) end end;pdraw() end
+local function change(d) local x,y=props[ps],tog[ps-#props]
+ if x then mp.set_property_number(x[1],math.max(-100,math.min(100,mp.get_property_number(x[1],0)+d))) elseif y then set(y[1],not get(y[1])) end;pdraw() end
+local function step(d) ps=(ps-1+d)%total+1;pdraw() end
+local function ok()
+ if ps==total then for _,x in ipairs(props) do mp.set_property_number(x[1],0) end;for _,x in ipairs(tog) do set(x[1],false) end;pdraw()
+ elseif tog[ps-#props] then change(0) end end
 local pa={UP=function() step(-1) end,DOWN=function() step(1) end,LEFT=function() change(-2) end,RIGHT=function() change(2) end,
  ENTER=ok,KP_ENTER=ok,BS=pclose,ESC=pclose,GO_BACK=pclose,MBTN_BACK=pclose}
 function picture()
@@ -304,6 +330,16 @@ mp.add_forced_key_binding("MENU","kp_menu",function(e)
  if e.event=="down" then hold=mp.add_timeout(0.7,function() hold=nil;picture() end)
  elseif e.event=="up" then if hold then hold:kill();hold=nil;short() end
  elseif e.event=="press" then short() end end,{complex=true})
+local bar=mp.create_osd_overlay("ass-events");bar.res_x=1280;bar.res_y=720;bar.z=5
+local function hms(t) t=math.floor(t or 0);return string.format("%d:%02d:%02d",math.floor(t/3600),math.floor(t/60)%60,t%60) end
+local function drawbar()
+ local p,d=mp.get_property_number("time-pos"),mp.get_property_number("duration")
+ if not mp.get_property_bool("pause") or not p or not d or d<=0 then bar:remove() return end
+ local x=190+math.floor(900*math.min(1,p/d))
+ local function box(c,al,x2) return "{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H"..c.."&\\\\1a&H"..al.."&\\\\p1}m 190 610 l "..x2.." 610 "..x2.." 620 190 620{\\\\p0}" end
+ bar.data=table.concat({box("FFFFFF","90",1090),box("57C8FF","00",x),
+  "{\\\\an6\\\\pos(175,615)\\\\fs26\\\\bord2}"..hms(p),"{\\\\an4\\\\pos(1105,615)\\\\fs26\\\\bord2}"..hms(d)},"\\n");bar:update() end
+mp.observe_property("pause","bool",drawbar);mp.observe_property("time-pos","number",function() if mp.get_property_bool("pause") then drawbar() end end)
 mp.register_event("file-loaded",function() show(6) end)
 mp.observe_property("pause","bool",function(_,v) if v then show() else hide() end end)
 """
@@ -359,6 +395,8 @@ def play(d):
     conf=D+'/input.conf';open(conf,'w').write(KEYS)
     if PLAYER and PLAYER.poll() is None:PLAYER.terminate();PLAYER.wait(5)
     buffer(h,i,job)
+    old=str(d.get('old',''))
+    if old and os.path.exists(posfile(old)) and not os.path.exists(posfile(f'{h}:{i}')):shutil.copy(posfile(old),posfile(f'{h}:{i}'))
     st=json.loads(get(TS+'/torrents',{'action':'get','hash':h})).get('file_stats') or []
     vids=sorted((f for f in st if re.search(r'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',f['path'],re.I)),key=lambda f:f['path'])
     vids.sort(key=lambda f:[int(x) if x.isdigit() else x.lower() for x in re.split(r'(\d+)',f['path'])])
@@ -453,13 +491,14 @@ el('p','Каталог: стрелки выбирают, OK/Enter открыва
 el('h2','О программе',v);el('p','В программе нет своих фильмов и адресов сайтов. Каталог читается с трекера, адрес которого вы ввели в настройках. Видео поступает от участников раздачи через TorrServer и воспроизводится в mpv.\\nВо время просмотра ваш IP-адрес виден другим участникам, а загруженные части раздаются им. За соблюдение законов и авторских прав отвечает пользователь.',v);
 el('button','Репозиторий на GitHub',v,()=>post('repo'))}
 const tm=s=>new Date((s||0)*1000).toISOString().slice(11,19);
+async function again(x,restart){const r=await api('files',x),f=r.files.find(f=>f.path.split('/').pop()==x.name);await api('play',{...x,hash:r.hash,id:f?f.id:x.id,old:x.hash+':'+x.id,restart})}
 async function shelf(bm){const d=await api('library'),v=show(true);$('back').focus();el('h2',bm?'Закладки':'История',v);
 for(const e of d){if(bm?!e.bm:(e.m||e.hidden))continue;const box=el('div','',v);el('p',e.m?e.m.name+' '+e.m.year:`${e.name} (${tm(e.pos)} из ${tm(e.dur)})`,box);
 box.className='item';const act=(t,f,tip)=>{const b=el('button','',box,()=>once(f));b.className='f';b.innerHTML=t;b.title=tip||''};
-const go=async restart=>{const r=await api('files',e);await api('play',{...e,hash:r.hash,restart})};
+const go=restart=>again(e,restart);
 const tor=e.m?e.m.v[0].torrent:e.torrent;
 if(!e.m){act('Продолжить',()=>go(false));act('Заново',()=>go(true))}
-if(e.m){const h=e.m.v.length==1&&hs(e.m.v[0]),last=d.find(x=>!x.m&&!x.hidden&&x.hash==h);if(last)act('Продолжить',async()=>{const q=await api('files',last);await api('play',{...last,hash:q.hash})},last.name)}
+if(e.m){const h=e.m.v.length==1&&hs(e.m.v[0]),last=d.find(x=>!x.m&&!x.hidden&&x.hash==h);if(last)act('Продолжить',()=>again(last),last.name)}
 if(e.m||tor)act('Найти раздачу',()=>nav(()=>open_(e.m||{name:e.name,year:'',v:[asT(e)]})));
 if(tor){act('Copy link',()=>link(tor,false));act('В браузер',()=>link(tor,true))}
 if(!bm)act(e.bm?'★':'☆',async()=>{await api('lib',{op:'bookmark',key:e.key});await shelf(bm)},'Закладка');
@@ -564,7 +603,11 @@ def volume():
     try:return str(min(200,int(open(D+'/volume').read())))
     except Exception:return '100'
 def picture():
-    try:return [f'--{n}={int(x)}' for n,x in zip(('brightness','contrast','saturation','gamma','hue'),open(D+'/picture').read().split())]
+    try:
+        v=[int(x) for x in open(D+'/picture').read().split()]
+        a=[f'--{n}={x}' for n,x in zip(('brightness','contrast','saturation','gamma','hue'),v)]
+        for on,o in zip(v[5:],(['--deband=yes'],['--scale=spline36','--cscale=spline36'],['--vf-add=@nr:hqdn3d'])):a+=o if on else []
+        return a
     except Exception:return []
 def window(url):
     global WINDOW
@@ -577,7 +620,7 @@ def window(url):
     WINDOW=False
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.6')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.7')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         try:

@@ -211,10 +211,48 @@ local entered=false
 mp.register_event("playback-restart",function()
  if entered then return end entered=true
  mp.add_timeout(0.7,function() mp.set_property_bool("fullscreen",true) end) end)
+local menu=mp.create_osd_overlay("ass-events");menu.res_x=1280;menu.res_y=720;menu.z=10
+local titles={};for t in (os.getenv("KP_TITLES") or ""):gmatch("[^\\n]+") do titles[#titles+1]=t end
+local sel,top,open,idle=1,1,false,nil
+local KEYS={"UP","DOWN","ENTER","KP_ENTER","BS","ESC","WHEEL_UP","WHEEL_DOWN","MBTN_LEFT"}
+local function close() if not open then return end open=false;menu:remove();for _,k in ipairs(KEYS) do mp.remove_key_binding("pl_"..k) end end
+local function mark(n)
+ local u=mp.get_property("playlist/"..(n-1).."/filename") or ""
+ local h,i,dir=u:match("link=(%x+)"),u:match("index=(%d+)"),os.getenv("KP_DIR")
+ local f=h and i and dir and io.open(dir.."/"..h.."_"..i);if not f then return "" end
+ local p,d=f:read("*n","*n");f:close()
+ if p and d and d>0 then if p>d*0.9 then return "✓ " elseif p>10 then return "● " end end
+ return "" end
+local function draw()
+ local count=mp.get_property_number("playlist-count",0)
+ if sel<top then top=sel elseif sel>top+11 then top=sel-11 end
+ local a={"{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H000000&\\\\1a&H50&\\\\p1}m 620 20 l 1260 20 1260 700 620 700{\\\\p0}",
+  "{\\\\an7\\\\pos(640,35)\\\\bord0\\\\fs28}Список ("..sel.." из "..count..")"}
+ for n=top,math.min(count,top+11) do
+  local t=(titles[n] or ("Файл "..n)):gsub("[{}\\\\]"," ")
+  local c=n==sel and "&H57C8FF&" or "&HFFFFFF&"
+  a[#a+1]="{\\\\an7\\\\pos(640,"..(85+(n-top)*50)..")\\\\clip(630,20,1250,700)\\\\q2\\\\bord0\\\\fs26\\\\1c"..c.."}"..(n==sel and "▶ " or "   ")..mark(n)..t
+ end
+ menu.data=table.concat(a,"\\n");menu:update()
+ if idle then idle:kill() end;idle=mp.add_timeout(20,close) end
+local function move(x) local c=mp.get_property_number("playlist-count",1);sel=math.max(1,math.min(c,sel+x));draw() end
+local function play() mp.set_property_number("playlist-pos",sel-1);mp.set_property_bool("pause",false);close() end
+local function click()
+ local m,h=mp.get_property_native("mouse-pos"),mp.get_property_number("osd-height",0)
+ if m and h>0 then local n=top+math.floor((m.y*720/h-85)/50)
+  if n>=top and n<=math.min(mp.get_property_number("playlist-count",0),top+11) then sel=n;play() return end end
+ close() end
+local acts={UP=function() move(-1) end,DOWN=function() move(1) end,WHEEL_UP=function() move(-1) end,WHEEL_DOWN=function() move(1) end,
+ ENTER=play,KP_ENTER=play,BS=close,ESC=close,MBTN_LEFT=click}
+mp.add_key_binding(nil,"kp_list",function()
+ if open then close() return end
+ open=true;sel=mp.get_property_number("playlist-pos",0)+1;top=math.max(1,sel-5)
+ for _,k in ipairs(KEYS) do mp.add_forced_key_binding(k,"pl_"..k,acts[k],{repeatable=true}) end
+ draw() end)
 mp.register_event("file-loaded",function() show(6) end)
 mp.observe_property("pause","bool",function(_,v) if v then show() else hide() end end)
 """
-KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nMBTN_LEFT cycle pause\nHOME cycle fullscreen\nHOMEPAGE cycle fullscreen\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
+KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nMENU script-binding kp_list\np script-binding kp_list\nMBTN_RIGHT script-binding kp_list\nMBTN_LEFT cycle pause\nHOME cycle fullscreen\nHOMEPAGE cycle fullscreen\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
 JOB=0;CUR=None;PLAYING=None;LL=threading.Lock()
 def drop(h):
     if PLAYER and PLAYER.poll() is None and PLAYING==h:return
@@ -268,13 +306,15 @@ def play(d):
     buffer(h,i,job)
     st=json.loads(get(TS+'/torrents',{'action':'get','hash':h})).get('file_stats') or []
     vids=sorted((f for f in st if re.search(r'\.(mkv|mp4|avi|ts|m2ts|mov|webm|mpg)$',f['path'],re.I)),key=lambda f:f['path'])
-    n=next((n for n,f in enumerate(vids) if f['id']==i),None)
+    vids.sort(key=lambda f:[int(x) if x.isdigit() else x.lower() for x in re.split(r'(\d+)',f['path'])])
     name=str(d.get('name') or 'Видео')
-    items=[(i,name)]+([(f['id'],f['path'].split('/')[-1]) for f in vids[n+1:]] if n is not None else [])
+    items=[(f['id'],f['path'].split('/')[-1]) for f in vids]
+    sel=next((n for n,f in enumerate(vids) if f['id']==i),None)
+    if sel is None:items,sel=[(i,name)],0
     args=[]
     for k,(fid,title) in enumerate(items):
         pos,dur=position(f'{h}:{fid}')
-        start=int(pos) if 10<pos<dur*.95 and not(k==0 and d.get('restart')) else 0
+        start=int(pos) if 10<pos<dur*.95 and not(k==sel and d.get('restart')) else 0
         args+=['--{',f'--start={start}','--force-media-title='+title,f'{TS}/stream/video?link={h}&index={fid}&play','--}']
     out=open(D+'/mpv.log','w');lua=D+'/stats.lua';open(lua,'w').write(STATS+OVERLAY)
     log(f"параметры mpv: {C['mpv']}, файлов в очереди: {len(items)}")
@@ -286,8 +326,8 @@ def play(d):
             if re.fullmatch(r'\d+x\d+',x):fit=x
     except OSError:pass
     open(old,'w').write(res)
-    env=dict(os.environ,KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
-    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),*args],stdout=out,stderr=subprocess.STDOUT,env=env)
+    env=dict(os.environ,KP_TITLES='\n'.join(t.replace('\n',' ') for _,t in items),KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
+    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),f'--playlist-start={sel}',*args],stdout=out,stderr=subprocess.STDOUT,env=env)
     PLAYING=h;CUR=None
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
@@ -353,7 +393,7 @@ const sm=el('small','',row),st=el('span',t.s==null?'':`${t.size}; ${peers(t)}`,s
 const c=await api('card',{id:m.v[0].id});if(c.s!=null){stat.textContent=`${c.size}; ${peers(c)}`;if(m.v[0].s==null&&c.title)head.textContent=c.title}el('p',c.text,v);for(const s of c.imgs){const i=el('img','',v);i.src=s;i.className='f';i.tabIndex=0}}
 const HIST='<svg viewBox="0 0 24 24"><path d="M4 5v5h5M4.5 10a8 8 0 1 1 0 5M12 8v4l3 2"/></svg>',NOSTAR='<svg viewBox="0 0 24 24"><path d="M12 3l3 6 6 1-4.5 4 1 7-5.5-3-5.5 3 1-7L3 10l6-1zM3 3l18 18"/></svg>';
 function help(){const v=show(true);$('back').focus();el('h2','Управление',v);
-el('p','Каталог: стрелки выбирают, OK/Enter открывает, «Назад», Esc или Backspace возвращают.\\nПлеер: OK/Enter или щелчок: пауза.\\n← →: перемотка на 10 с. ↑ ↓: громкость.\\n«Домой», Esc, F или двойной щелчок: окно / весь экран.\\n«Назад» или Backspace: закрыть видео (с подтверждением).\\n> и <: следующий и предыдущий файл.',v);
+el('p','Каталог: стрелки выбирают, OK/Enter открывает, «Назад», Esc или Backspace возвращают.\\nПлеер: OK/Enter или щелчок: пауза.\\n← →: перемотка на 10 с. ↑ ↓: громкость.\\n«Домой», Esc, F или двойной щелчок: окно / весь экран.\\n«Назад» или Backspace: закрыть видео (с подтверждением).\\n> и <: следующий и предыдущий файл.\\nМеню, P или правый щелчок: список серий.',v);
 el('h2','О программе',v);el('p','В программе нет своих фильмов и адресов сайтов. Каталог читается с трекера, адрес которого вы ввели в настройках. Видео поступает от участников раздачи через TorrServer и воспроизводится в mpv.\\nВо время просмотра ваш IP-адрес виден другим участникам, а загруженные части раздаются им. За соблюдение законов и авторских прав отвечает пользователь.',v);
 el('button','Репозиторий на GitHub',v,()=>post('repo'))}
 const tm=s=>new Date((s||0)*1000).toISOString().slice(11,19);
@@ -464,7 +504,7 @@ def window(url):
     WINDOW=False
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.3')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.4')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         try:

@@ -206,11 +206,11 @@ local function save()
  if p and d and path then local f=io.open(path,"w");if f then f:write(string.format("%.0f %.0f",p,d));f:close() end end
 end
 mp.add_periodic_timer(3,save);mp.add_hook("on_unload",50,save)
-local function no() mp.remove_key_binding("kp_yes");mp.remove_key_binding("kp_no");mp.osd_message("",0) end
+local function no() mp.remove_key_binding("kp_yes");mp.remove_key_binding("kp_no");mp.remove_key_binding("kp_no2");mp.osd_message("",0) end
 local asked
 mp.add_key_binding(nil,"kp_quit",function()
  mp.add_forced_key_binding("ENTER","kp_yes",function() save();mp.command("quit") end)
- mp.add_forced_key_binding("BS","kp_no",no)
+ mp.add_forced_key_binding("BS","kp_no",no);mp.add_forced_key_binding("GO_BACK","kp_no2",no)
  mp.osd_message("Закрыть видео?  OK (Enter): да,  Назад: нет",8)
  if asked then asked:kill() end;asked=mp.add_timeout(8,no) end)
 local first=true
@@ -227,7 +227,8 @@ mp.register_event("playback-restart",function()
 local menu=mp.create_osd_overlay("ass-events");menu.res_x=1280;menu.res_y=720;menu.z=10
 local titles={};for t in (os.getenv("KP_TITLES") or ""):gmatch("[^\\n]+") do titles[#titles+1]=t end
 local sel,top,open,idle=1,1,false,nil
-local KEYS={"UP","DOWN","ENTER","KP_ENTER","BS","ESC","BACK","MBTN_BACK","WHEEL_UP","WHEEL_DOWN","MBTN_LEFT"}
+local picture
+local KEYS={"UP","DOWN","ENTER","KP_ENTER","BS","ESC","GO_BACK","MBTN_BACK","LEFT","RIGHT","WHEEL_UP","WHEEL_DOWN","MBTN_LEFT"}
 local function close() if not open then return end open=false;menu:remove();for _,k in ipairs(KEYS) do mp.remove_key_binding("pl_"..k) end end
 local function mark(n)
  local u=mp.get_property("playlist/"..(n-1).."/filename") or ""
@@ -261,16 +262,52 @@ local function click()
   if n>=top and n<=math.min(mp.get_property_number("playlist-count",0),top+rows-1) then sel=n;play() return end end
  close() end
 local acts={UP=function() move(-1) end,DOWN=function() move(1) end,WHEEL_UP=function() move(-1) end,WHEEL_DOWN=function() move(1) end,
- ENTER=play,KP_ENTER=play,BS=close,ESC=close,BACK=close,MBTN_BACK=close,MBTN_LEFT=click}
-mp.add_key_binding(nil,"kp_list",function()
+ ENTER=play,KP_ENTER=play,BS=close,ESC=close,GO_BACK=close,MBTN_BACK=close,LEFT=function() close();picture() end,RIGHT=function() close();picture() end,MBTN_LEFT=click}
+local function list()
  if open then close() return end
  open=true;sel=mp.get_property_number("playlist-pos",0)+1;top=math.max(1,sel-5)
  for _,k in ipairs(KEYS) do mp.add_forced_key_binding(k,"pl_"..k,acts[k],{repeatable=true}) end
- draw() end)
+ draw() end
+mp.add_key_binding(nil,"kp_list",list)
+local pic=mp.create_osd_overlay("ass-events");pic.res_x=1280;pic.res_y=720;pic.z=11
+local props={{"brightness","Яркость"},{"contrast","Контрастность"},{"saturation","Насыщенность"},{"gamma","Гамма"},{"hue","Оттенок"}}
+local ps,popen,pidle=1,false,nil
+local PK={"UP","DOWN","LEFT","RIGHT","ENTER","KP_ENTER","BS","ESC","GO_BACK","MBTN_BACK"}
+local function pclose()
+ if not popen then return end popen=false;pic:remove()
+ for _,k in ipairs(PK) do mp.remove_key_binding("pic_"..k) end
+ local f=os.getenv("KP_PIC") and io.open(os.getenv("KP_PIC"),"w")
+ if f then for _,x in ipairs(props) do f:write(string.format("%d ",mp.get_property_number(x[1],0))) end;f:close() end end
+local function pdraw()
+ local a={"{\\\\an7\\\\pos(0,0)\\\\bord0\\\\shad0\\\\1c&H000000&\\\\1a&H50&\\\\p1}m 40 420 l 520 420 520 700 40 700{\\\\p0}"}
+ for n=1,#props+1 do
+  local x=props[n];local t=x and (x[2]..":  "..mp.get_property_number(x[1],0)) or "Сбросить (OK)"
+  a[#a+1]=string.format("{\\\\an7\\\\pos(60,%d)\\\\bord0\\\\fs24\\\\1c%s}",390+n*44,n==ps and "&H57C8FF&" or "&HFFFFFF&")..t
+ end
+ pic.data=table.concat(a,"\\n");pic:update()
+ if pidle then pidle:kill() end;pidle=mp.add_timeout(15,pclose) end
+local function change(d) local x=props[ps];if x then mp.set_property_number(x[1],math.max(-100,math.min(100,mp.get_property_number(x[1],0)+d))) end;pdraw() end
+local function step(d) ps=(ps-1+d)%(#props+1)+1;pdraw() end
+local function ok() if ps>#props then for _,x in ipairs(props) do mp.set_property_number(x[1],0) end end;pdraw() end
+local pa={UP=function() step(-1) end,DOWN=function() step(1) end,LEFT=function() change(-2) end,RIGHT=function() change(2) end,
+ ENTER=ok,KP_ENTER=ok,BS=pclose,ESC=pclose,GO_BACK=pclose,MBTN_BACK=pclose}
+function picture()
+ close();popen=true;ps=1
+ for _,k in ipairs(PK) do mp.add_forced_key_binding(k,"pic_"..k,pa[k],{repeatable=true}) end
+ pdraw() end
+mp.add_key_binding("v","kp_picture",function() if popen then pclose() else picture() end end)
+mp.register_event("shutdown",pclose)
+local hold
+local function short() if popen then pclose() else list() end end
+mp.add_forced_key_binding("MENU","kp_menu",function(e)
+ mp.msg.info("меню: "..e.event)
+ if e.event=="down" then hold=mp.add_timeout(0.7,function() hold=nil;picture() end)
+ elseif e.event=="up" then if hold then hold:kill();hold=nil;short() end
+ elseif e.event=="press" then short() end end,{complex=true})
 mp.register_event("file-loaded",function() show(6) end)
 mp.observe_property("pause","bool",function(_,v) if v then show() else hide() end end)
 """
-KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nBACK script-binding kp_quit\nMENU script-binding kp_list\np script-binding kp_list\nMBTN_RIGHT script-binding kp_list\nMBTN_LEFT cycle pause\nHOME cycle fullscreen\nHOMEPAGE cycle fullscreen\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
+KEYS='ESC cycle fullscreen\nMBTN_LEFT_DBL cycle fullscreen\nBS script-binding kp_quit\nq script-binding kp_quit\nGO_BACK script-binding kp_quit\np script-binding kp_list\nMBTN_RIGHT script-binding kp_list\nMBTN_LEFT cycle pause\nHOME cycle fullscreen\nHOMEPAGE cycle fullscreen\nENTER cycle pause\nUP add volume 5\nDOWN add volume -5\nLEFT seek -10\nRIGHT seek 10\n'
 JOB=0;CUR=None;PLAYING=None;LL=threading.Lock()
 def drop(h):
     if PLAYER and PLAYER.poll() is None and PLAYING==h:return
@@ -345,8 +382,8 @@ def play(d):
     except OSError:pass
     open(old,'w').write(res)
     lim=lambda k,a,b:str(max(a,min(b,int(C[k]))))
-    env=dict(os.environ,KP_LIST=','.join((lim('list_font',10,60),lim('list_alpha',0,90),lim('list_w',20,95),lim('list_h',30,100))),KP_TITLES='\n'.join(t.replace('\n',' ') for _,t in items),KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
-    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--msg-level=all=info,input=debug','--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),f'--playlist-start={sel}',*args],stdout=out,stderr=subprocess.STDOUT,env=env)
+    env=dict(os.environ,KP_PIC=D+'/picture',KP_LIST=','.join((lim('list_font',10,60),lim('list_alpha',0,90),lim('list_w',20,95),lim('list_h',30,100))),KP_TITLES='\n'.join(t.replace('\n',' ') for _,t in items),KP_VOL=D+'/volume',KP_WIN=win,KP_DIR=D+'/pos',KP_OVERLAY='1' if C['overlay'] else '0')
+    PLAYER=m=subprocess.Popen(['mpv','--volume-max=200','--volume='+volume(),'--force-window=immediate','--no-resume-playback','--autofit='+fit,'--hidpi-window-scale=no','--ytdl=no','--script='+lua,'--msg-level=all=info,input=debug','--cache=yes','--demuxer-max-bytes=100MiB','--demuxer-readahead-secs=60','--network-timeout=600','--hwdec=auto-safe','--input-conf='+conf,'--alang=rus,ru',*shlex.split(C['mpv']),f'--playlist-start={sel}',*picture(),*args],stdout=out,stderr=subprocess.STDOUT,env=env)
     PLAYING=h;CUR=None
     try:
         if m.wait(4):raise Exception('Плеер закрылся с ошибкой, см. '+D+'/mpv.log')
@@ -412,7 +449,7 @@ const sm=el('small','',row),st=el('span',t.s==null?'':`${t.size}; ${peers(t)}`,s
 const c=await api('card',{id:m.v[0].id});if(c.s!=null){stat.textContent=`${c.size}; ${peers(c)}`;if(m.v[0].s==null&&c.title)head.textContent=c.title}el('p',c.text,v);for(const s of c.imgs){const i=el('img','',v);i.src=s;i.className='f';i.tabIndex=0}}
 const HIST='<svg viewBox="0 0 24 24"><path d="M4 5v5h5M4.5 10a8 8 0 1 1 0 5M12 8v4l3 2"/></svg>',NOSTAR='<svg viewBox="0 0 24 24"><path d="M12 3l3 6 6 1-4.5 4 1 7-5.5-3-5.5 3 1-7L3 10l6-1zM3 3l18 18"/></svg>';
 function help(){const v=show(true);$('back').focus();el('h2','Управление',v);
-el('p','Каталог: стрелки выбирают, OK/Enter открывает, «Назад», Esc или Backspace возвращают.\\nПлеер: OK/Enter или щелчок: пауза.\\n← →: перемотка на 10 с. ↑ ↓: громкость.\\n«Домой», Esc, F или двойной щелчок: окно / весь экран.\\n«Назад» или Backspace: закрыть видео (с подтверждением).\\n> и <: следующий и предыдущий файл.\\nМеню, P или правый щелчок: список серий.',v);
+el('p','Каталог: стрелки выбирают, OK/Enter открывает, «Назад», Esc или Backspace возвращают.\\nПлеер: OK/Enter или щелчок: пауза.\\n← →: перемотка на 10 с. ↑ ↓: громкость.\\n«Домой», Esc, F или двойной щелчок: окно / весь экран.\\n«Назад» или Backspace: закрыть видео (с подтверждением).\\n> и <: следующий и предыдущий файл.\\nМеню, P или правый щелчок: список серий.\\nДолгое нажатие «Меню», V или ← → в списке: настройка изображения.\\nКнопка «Назад» пульта: закрыть список или панель, иначе спросить о закрытии видео.',v);
 el('h2','О программе',v);el('p','В программе нет своих фильмов и адресов сайтов. Каталог читается с трекера, адрес которого вы ввели в настройках. Видео поступает от участников раздачи через TorrServer и воспроизводится в mpv.\\nВо время просмотра ваш IP-адрес виден другим участникам, а загруженные части раздаются им. За соблюдение законов и авторских прав отвечает пользователь.',v);
 el('button','Репозиторий на GitHub',v,()=>post('repo'))}
 const tm=s=>new Date((s||0)*1000).toISOString().slice(11,19);
@@ -526,6 +563,9 @@ def listing(q,c,p):
 def volume():
     try:return str(min(200,int(open(D+'/volume').read())))
     except Exception:return '100'
+def picture():
+    try:return [f'--{n}={int(x)}' for n,x in zip(('brightness','contrast','saturation','gamma','hue'),open(D+'/picture').read().split())]
+    except Exception:return []
 def window(url):
     global WINDOW
     WINDOW=True
@@ -537,7 +577,7 @@ def window(url):
     WINDOW=False
     log(f'окно закрыто, код {c.returncode}')
 def main():
-    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.5')
+    url=f'http://127.0.0.1:{PORT}/';log('запуск 1.6')
     try:srv=S(('127.0.0.1',PORT),W)
     except OSError:
         try:

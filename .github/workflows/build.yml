@@ -11,7 +11,7 @@ jobs:
       - run: python3 tests/test.py
       - run: sh build.sh
       - name: Установка на чистом Debian Trixie arm64
-        run: docker run --rm -v "$PWD/dist:/d" debian:trixie sh -c 'apt-get update -qq && apt-get install -y -qq /d/*.deb >/dev/null && mpv --version | head -n1 && chromium --version && test -x /usr/bin/kinopolka && command -v wlrctl'
+        run: docker run --rm -v "$PWD/dist:/d" debian:trixie sh -c 'apt-get update -qq && apt-get install -y -qq /d/*.deb >/dev/null && mpv --version | head -n1 && chromium --version && test -x /usr/bin/kinopolka && command -v wlrctl && mpv --input-keylist | grep -qx GO_BACK'
       - name: Релиз
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
